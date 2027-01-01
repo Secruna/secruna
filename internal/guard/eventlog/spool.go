@@ -205,7 +205,7 @@ func (l *Log) appendWaiting(ctx context.Context, name string, w *lockWait) error
 		return l.setAside(ctx, name, w)
 	}
 
-	return l.appendOne(ctx, rec, name, w)
+	return l.appendOne(ctx, rec, name, w, nil)
 }
 
 // readPending reads a waiting record, one byte more than allowed when it is too large.
@@ -240,7 +240,7 @@ func (l *Log) setAside(ctx context.Context, name string, w *lockWait) error {
 		return notWritable("record", err)
 	}
 
-	err = l.appendOne(ctx, rec, "", w)
+	err = l.appendOne(ctx, rec, "", w, nil)
 	if lockMissed(err) {
 		_, serr := l.spool(rec)
 		err = errors.Join(err, serr)

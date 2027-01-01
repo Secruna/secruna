@@ -251,7 +251,7 @@ func cursorFirstEvent(ctx context.Context, inv Invocation, p cursor.Payload, a a
 		eventID = rec.ID
 	}
 	if turn.Save != nil && key != "" {
-		_ = writeState(ctx, cursorRecordPath(inv.Home, key), cursorRecord{Record: *turn.Save, CreatedAt: s.now(), Message: res.Message, EventID: eventID}) // absent on failure
+		_ = writeReplay(ctx, cursorRecordPath(inv.Home, key), cursorRecord{Record: *turn.Save, CreatedAt: s.now(), Message: res.Message, EventID: eventID}) // absent on failure
 	}
 	out.after = s.after
 	return out

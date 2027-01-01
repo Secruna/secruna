@@ -253,7 +253,8 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		}
 		return env
 	}
-	appendRecord := func(ctx context.Context, rec event.Record) (err error) {
+	// appendThen appends rec and publishes replay, which may be nil, under the same hold of the log's lock.
+	appendThen := func(ctx context.Context, rec event.Record, replay *stagedReplay) (err error) {
 		defer func() {
 			if err != nil && in.failed != nil {
 				if errors.Is(err, fslock.ErrTimeout) && in.lockTimeout != nil {
@@ -268,8 +269,13 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		if log == nil || fault == string(FailureLogNotWritable) {
 			return errors.New("event log not writable")
 		}
-		return log.Append(ctx, rec)
+		return log.AppendThen(ctx, rec, func() {
+			if ctx.Err() == nil { // past the deadline the watchdog has answered, and not with this decision
+				replay.publish()
+			}
+		})
 	}
+	appendRecord := func(ctx context.Context, rec event.Record) error { return appendThen(ctx, rec, nil) }
 	// state_unreadable: the state is read as absent (no grant, no pause, no duplicate) and logged.
 	unreadable := func() {
 		if rec, err := event.NewError(envelope(), schema.EventError{Code: "state.unreadable"}); err == nil {
@@ -405,8 +411,11 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	recordOutcome := func(ruleID, decisionEventID string) answer {
 		env := envelope()
 		settle := known.computed(answer{}, env.ID)
-		id, err := postOutcome(ctx, appendRecord, env, call, event.Outcome{Outcome: p.result, ToolDurationMS: &p.durationMS, DecisionEventID: decisionEventID, ActionFingerprint: a.Fingerprint, RuleID: ruleID})
+		replay := stageDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, RuleID: ruleID, EventID: env.ID})
+		publish := func(ctx context.Context, rec event.Record) error { return appendThen(ctx, rec, replay) }
+		_, err := postOutcome(ctx, publish, env, call, event.Outcome{Outcome: p.result, ToolDurationMS: &p.durationMS, DecisionEventID: decisionEventID, ActionFingerprint: a.Fingerprint, RuleID: ruleID})
 		settle(err)
+		replay.settle(err)
 		if err != nil {
 			countLogFailure(ctx, inv.Home, stamp)
 			return failure(FailureLogNotWritable)
@@ -414,7 +423,6 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		if st != nil {
 			return answer{}
 		}
-		_ = saveDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, RuleID: ruleID, EventID: id}, in.logLock()) // absent on failure
 		steps.mark(10)
 		return answer{after: background, gate: gate}
 	}
@@ -603,15 +611,23 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		steps.mark(9)
 		return res
 	}
-	logDecision := func(d schema.Decision, res Result) (event.Record, error) {
+	// decided is the record of the decision that a later delivery and the post-execution event read.
+	// It is dated now, not stamp: after a hold, the event's own stamp is too old to be replayed.
+	decided := func(d schema.Decision, res Result, eventID string) dedupRecord {
+		return dedupRecord{CreatedAt: now(), Result: res, RuleID: d.RuleID, EventID: eventID, Fingerprint: a.Fingerprint, SessionID: a.Session.ID, InputSHA256: a.InputSHA256}
+	}
+	// logDecision appends the decision, and with it the duplicate record under key unless that is "".
+	logDecision := func(d schema.Decision, res Result, key string) (event.Record, error) {
 		d.Enforced = res.Enforced
 		env := envelope()
 		env.ID = cmp.Or(decisionID, env.ID)
 		rec, err := event.NewDecision(env, call, d, event.Resolved{Resolution: string(res.Resolution), DecisionRef: auditDecisionRef(res.DecisionID), Approval: res.Mismatch, Paused: paused, DurationMS: now().Sub(stamp).Milliseconds()})
 		if err == nil {
 			settle := known.computed(renderResult(inv.Client, inv.Event, res), rec.ID)
-			err = slot.append(ctx, func() error { return appendRecord(ctx, rec) })
+			replay := stageDedup(ctx, inv.Home, key, decided(d, res, rec.ID))
+			err = slot.append(ctx, func() error { return appendThen(ctx, rec, replay) })
 			settle(err)
+			replay.settle(err)
 		}
 		if err != nil {
 			return rec, err
@@ -627,15 +643,10 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		}
 		return rec, nil
 	}
-	// decided is the record of the decision that a later delivery and the post-execution event read.
-	// It is dated now, not stamp: after a hold, the event's own stamp is too old to be replayed.
-	decided := func(d schema.Decision, res Result, eventID string) dedupRecord {
-		return dedupRecord{CreatedAt: now(), Result: res, RuleID: d.RuleID, EventID: eventID, Fingerprint: a.Fingerprint, SessionID: a.Session.ID, InputSHA256: a.InputSHA256}
-	}
 	if p.cursor != nil {
 		after := background
 		logCursor := func(d schema.Decision, res Result) (event.Record, error) {
-			rec, err := logDecision(d, res)
+			rec, err := logDecision(d, res, "")
 			// Only preToolUse carries the tool input in the form of the post-execution event.
 			if err == nil && inv.Event == cursor.EventPreToolUse && p.toolUseID != "" {
 				after = func() {
@@ -662,12 +673,8 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	}
 	d := evaluate()
 	res := resolve(d)
-	rec, err := logDecision(d, res)
-	if err != nil {
+	if _, err := logDecision(d, res, key); err != nil {
 		return known.logNotWritable(ctx, stamp, renderResult(inv.Client, inv.Event, res))
-	}
-	if key != "" {
-		_ = saveDedup(ctx, inv.Home, key, decided(d, res, rec.ID), in.logLock()) // absent on failure
 	}
 	steps.mark(10)
 	out = renderResult(inv.Client, inv.Event, res)

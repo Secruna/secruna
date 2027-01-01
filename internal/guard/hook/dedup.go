@@ -72,15 +72,95 @@ func loadLogged(ctx context.Context, home, key string, now time.Time) (dedupReco
 	return rec, age >= 0 && age < 10*time.Second, nil
 }
 
-// The per-key lock held by the pipeline serialises duplicate processes through evaluation
-// and append; publication is separately protected by the shared event-log lock (§4 rule 6).
-// The record is written and fsynced before that lock is taken; only the rename runs under it,
-// so the shared lock is never held for an fsync (NFR-3.5).
-func saveDedup(ctx context.Context, home, key string, rec dedupRecord, lockOptions fslock.Options) error {
+// saveDedup publishes the duplicate record of a call whose decision is already in the log. The
+// per-key lock held by the pipeline serialises duplicate processes through evaluation and append;
+// publication is separately protected by the shared event-log lock (§4 rule 6). The record is
+// written before that lock is taken; only the rename runs under it (NFR-3.5).
+func saveDedup(ctx context.Context, home, key string, rec dedupRecord, lockOptions fslock.Options) (err error) {
 	if key == "" {
 		return nil
 	}
-	return writeStateLocked(ctx, filepath.Join(home, "state", "dedup", key), rec, filepath.Join(home, "events", ".lock"), lockOptions)
+	s, err := stageReplay(ctx, filepath.Join(home, "state", "dedup", key), rec)
+	if err != nil {
+		return err
+	}
+	defer func() { s.settle(err) }()
+	lock, err := fslock.Acquire(ctx, filepath.Join(home, "events", ".lock"), lockOptions)
+	if err != nil {
+		return err
+	}
+	s.publish()
+	err = lock.Release()
+	if !s.published {
+		return errStateNotWritable
+	}
+	return err
+}
+
+// stageDedup stages the duplicate record that the append of the decision or outcome publishes under
+// its own hold of the log's lock. It is nil, which publishes nothing, without a key or on a failure.
+func stageDedup(ctx context.Context, home, key string, rec dedupRecord) *stagedReplay {
+	if key == "" {
+		return nil
+	}
+	s, _ := stageReplay(ctx, filepath.Join(home, "state", "dedup", key), rec) // absent on failure
+	return s
+}
+
+// stagedReplay is a record to replay that is written but does not have its name yet. It is never
+// fsynced: it is replayed for ten seconds, and one that a power failure leaves empty or cut off is
+// unreadable, on which the call is evaluated and logged again. An fsync would take longer than the
+// rest of the hook's logging. A nil *stagedReplay publishes nothing.
+type stagedReplay struct {
+	tmp, path string
+	published bool
+}
+
+// stageReplay writes v to a temporary file beside path.
+func stageReplay(ctx context.Context, path string, v any) (*stagedReplay, error) {
+	f, err := createState(ctx, path, v)
+	if err != nil {
+		return nil, err
+	}
+	if f.Close() != nil {
+		_ = os.Remove(f.Name())
+		return nil, errStateNotWritable
+	}
+	return &stagedReplay{tmp: f.Name(), path: path}, nil
+}
+
+// publish gives the record its name with one rename.
+func (s *stagedReplay) publish() {
+	if s != nil {
+		s.published = os.Rename(s.tmp, s.path) == nil
+	}
+}
+
+// settle ends the staging once the outcome err of the append is known: the temporary file of a record
+// that was not published is removed, and so is a published record whose append failed after all,
+// because the answer is then the one of the failure rule and not the recorded one.
+func (s *stagedReplay) settle(err error) {
+	switch {
+	case s == nil:
+	case !s.published:
+		_ = os.Remove(s.tmp)
+	case err != nil:
+		_ = os.Remove(s.path)
+	}
+}
+
+// writeReplay writes a record to replay that no lock of the log protects.
+func writeReplay(ctx context.Context, path string, v any) error {
+	s, err := stageReplay(ctx, path, v)
+	if err != nil {
+		return err
+	}
+	s.publish()
+	s.settle(nil)
+	if !s.published {
+		return errStateNotWritable
+	}
+	return nil
 }
 
 // dedupPruneBatch bounds the names one maintenance run examines.
@@ -137,41 +217,42 @@ func readState(ctx context.Context, path string, v any) (bool, error) {
 	return true, nil
 }
 
+// errStateNotWritable names no path: the caller's record is absent.
+var errStateNotWritable = errors.New("state not writable")
+
+// writeState replaces path with v and waits for the disk, for state that must outlive a power failure.
 func writeState(ctx context.Context, path string, v any) error {
-	return writeStateLocked(ctx, path, v, "", fslock.Options{})
+	f, err := createState(ctx, path, v)
+	if err != nil {
+		return err
+	}
+	if errors.Join(f.Sync(), f.Close()) != nil || os.Rename(f.Name(), path) != nil {
+		_ = os.Remove(f.Name())
+		return errStateNotWritable
+	}
+	return nil
 }
 
-// writeStateLocked stages and fsyncs before taking the optional publication lock.
-func writeStateLocked(ctx context.Context, path string, v any, lockPath string, lockOptions fslock.Options) (err error) {
+// createState writes v to a new temporary file beside path and returns it open.
+func createState(ctx context.Context, path string, v any) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return errors.New("state not writable")
+	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
+		return nil, errStateNotWritable
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-")
 	if err != nil {
-		return errors.New("state not writable")
+		return nil, errStateNotWritable
 	}
-	defer func() { _ = os.Remove(f.Name()) }()
-	_, werr := f.Write(raw)
-	err = errors.Join(werr, f.Sync(), f.Close())
-	if err == nil && lockPath != "" {
-		lock, lockErr := fslock.Acquire(ctx, lockPath, lockOptions)
-		if lockErr != nil {
-			return lockErr
-		}
-		defer func() { err = errors.Join(err, lock.Release()) }()
+	if _, err := f.Write(raw); err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return nil, errStateNotWritable
 	}
-	if err == nil {
-		err = os.Rename(f.Name(), path)
-	}
-	if err != nil {
-		return errors.New("state not writable")
-	}
-	return nil
+	return f, nil
 }
