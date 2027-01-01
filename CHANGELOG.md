@@ -34,6 +34,7 @@ the currently pinned v1.0.1 does not include it.
 ### Changed
 
 - `secruna scan`: SCN-602 is at version 3, because of the change to how it reads checkout paths that is described under "Added".
+- `secruna scan`: SCN-635 is at version 5 and SCN-636 at version 4. In an Azure Pipelines step they judge a program by its name when a variable supplies only its directory and the path is quoted (`"$DIR/claude"`); before, they did not assess the step. A script file, a shell or an interpreter named that way is still not assessed.
 - `secruna scan`: SCN-635 is at version 4 and SCN-636 at version 3. Two separate changes of these Azure Pipelines rules had each raised them to the same version (the reading of agent steps, and the evidence fields sent to Control); together they change their results again.
 - `secruna scan`: SCN-656 is at version 3. Two separate changes of the CircleCI rule had both raised it to version 2 (moving references kept at high severity, and the unversioned agent installs); together they change its results again.
 - `secruna scan`: `coverage` in the JSON result names each category by its OWASP title (`Agent Goal Hijack`) instead of repeating its id. The inventory marks a client with a managed policy file (`managed_policy_present`) and lists the publish commands of repository scripts (`publish_tooling`), without their arguments.

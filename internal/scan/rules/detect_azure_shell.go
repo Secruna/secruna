@@ -15,7 +15,7 @@ import (
 )
 
 // azureShellPatterns read PowerShell and cmd text.
-type azureShellPatterns struct{ callOperator, windowsPath, blockWord *regexp.Regexp }
+type azureShellPatterns struct{ callOperator, windowsPath, blockWord, variablePath *regexp.Regexp }
 
 // azurePythonPatterns read the requirements of Python installers.
 type azurePythonPatterns struct{ spec, separator, commitURL *regexp.Regexp }
@@ -27,6 +27,7 @@ var azureShellForms = sync.OnceValues(func() (*azureShellPatterns, *azurePythonP
 		callOperator: regexp.MustCompile(`(?m)^[ \t]*&[ \t]+`),
 		windowsPath:  regexp.MustCompile(`(?i)\\[\w.-]+\.(?:exe|cmd|bat|ps1)\b`),
 		blockWord:    regexp.MustCompile(`\{$|^\}|^\{\w`),
+		variablePath: regexp.MustCompile(`\$(?:[A-Za-z_]\w*|\{[A-Za-z_]\w*\})(?:/[\w.-]+)+`),
 	}, &azurePythonPatterns{
 		spec:      regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*([^;]*)`),
 		separator: regexp.MustCompile(`[-_.]+`),
@@ -68,6 +69,78 @@ func azureShellText(s string, powershell bool) (text string, ok bool) {
 		}
 	}
 	return forms.callOperator.ReplaceAllString(strings.ReplaceAll(s, `\`, "/"), ""), true
+}
+
+// azureNamePrograms gives a dynamic program of segs, the segments of the POSIX
+// script text, the name that its word ends in when a variable supplies only
+// the directory: "$DIR/scan" runs a program named scan, as ./scan does.
+func azureNamePrograms(text string, segs []classify.SegmentFacts) {
+	if !slices.ContainsFunc(segs, func(s classify.SegmentFacts) bool { return s.Program == classify.ProgramDynamic }) {
+		return
+	}
+	effs, err := classify.Unwrap(text)
+	if err != nil {
+		return
+	}
+	// The facts list the commands of a shell body after the command itself.
+	var words []string
+	var flatten func([]classify.Effective)
+	flatten = func(effs []classify.Effective) {
+		for _, e := range effs {
+			words = append(words, e.Word)
+			flatten(e.Inner)
+		}
+	}
+	flatten(effs)
+	if len(words) != len(segs) {
+		return
+	}
+	quoted := azureQuotedPaths(text)
+	for k, s := range segs {
+		if s.Program == classify.ProgramDynamic && quoted[words[k]] {
+			if name := path.Base(words[k]); azurePlainProgram(name, s.Args) {
+				segs[k].Program = name
+			}
+		}
+	}
+}
+
+// azureQuotedPaths returns the paths $NAME/… that stand in text only as a whole
+// word in double quotes. The shell splits an unquoted one, so that the value
+// of the variable can name another program.
+func azureQuotedPaths(text string) map[string]bool {
+	forms, _ := azureShellForms()
+	at := func(i int, set string) bool {
+		return i < 0 || i >= len(text) || strings.IndexByte(set, text[i]) >= 0
+	}
+	open := map[string]int{} // occurrences in any spelling less the quoted ones
+	for _, p := range forms.variablePath.FindAllString(strings.NewReplacer("\\\n", "", `\`, "", `"`, "", "'", "").Replace(text), -1) {
+		open[p]++
+	}
+	out := map[string]bool{}
+	for _, m := range forms.variablePath.FindAllStringIndex(text, -1) {
+		start, end := m[0]-1, m[1]
+		if start < 0 || end >= len(text) || text[start] != '"' || text[end] != '"' ||
+			!at(start-1, " \t\n;|&(`") || !at(end+1, " \t\n;|&)`") {
+			continue
+		}
+		p := text[m[0]:m[1]]
+		open[p]--
+		out[p] = open[p] == 0
+	}
+	return out
+}
+
+// azurePlainProgram reports whether the program name does not run its
+// arguments as a command, as a shell, an interpreter, env or find would.
+func azurePlainProgram(name string, args []string) bool {
+	line := "/usr/bin/" + name
+	for _, a := range args {
+		line += " '" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+	}
+	effs, err := classify.Unwrap(line)
+	return err == nil && len(effs) == 1 && effs[0].Program == name && effs[0].Form == classify.FormPlain &&
+		len(effs[0].Wrappers) == 0 && len(effs[0].Inner) == 0
 }
 
 // azureCommand returns the words of a command with the program under its plain
