@@ -135,8 +135,10 @@ judged.
 The test reports SCN-635 and SCN-636 as not assessed for the Azure Pipelines recipe and for the script of the
 Azure DevOps task: these rules do not distinguish the shell's command substitution `$(…)` from an Azure macro, and do not
 judge a script that contains either. The test therefore also runs the family over a copy of each in which backquotes
-replace each `$(…)`. SCN-639 is not assessed for either copy of the Azure DevOps task's script, because it does not judge
-a script that names a program through a variable, as `scan.sh` does for the installed binary.
+replace each `$(…)`. The copy of the task's script is still not assessed by the two rules, because it runs the installer
+`install-ci.sh`, whose commands they do not read. A third copy leaves out that one call; the two rules judge the rest of
+the script there. SCN-639 is not assessed for any copy of the Azure DevOps task's script, because it does not judge a
+script that names a program through a variable, as `scan.sh` does for the installed binary.
 
 The pinning rules SCN-626, SCN-636, SCN-646 and SCN-656 judge only jobs that run an agent. None of these pipelines
 runs one, so the self-scan is not evidence that their images are pinned.

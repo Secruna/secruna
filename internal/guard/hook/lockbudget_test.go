@@ -13,6 +13,7 @@ import (
 
 	"github.com/secruna/secruna/internal/guard/eventlog"
 	"github.com/secruna/secruna/internal/platform/fslock"
+	"github.com/secruna/secruna/pkg/schema"
 )
 
 // TestLockBudget: an append waits for the log's lock until shortly before the hook's deadline, so
@@ -93,14 +94,14 @@ func TestPipelineCacheUsesLockBudget(t *testing.T) {
 }
 
 // TestPipelineReplayRecordWaitsForLog: the record that a second delivery replays waits for the log's lock for the
-// budget of the pipeline too. With a fixed budget it was dropped on a busy log, and the second delivery of one call
-// was evaluated and logged again.
+// budget of the pipeline, together with the decision. With a fixed budget it was dropped on a busy log, and the second
+// delivery of one call was evaluated and logged again.
 func TestPipelineReplayRecordWaitsForLog(t *testing.T) {
 	t.Parallel()
 
 	home := permissiveHome(t)
-	// Another hook takes the lock as soon as this one has logged its record, and keeps it until this one asks how
-	// long it may wait.
+	// Another hook takes the lock as soon as this one has decided, and keeps it until this one asks how long it may
+	// wait.
 	var other *fslock.Lock
 	contended := false
 	release := func() {
@@ -111,15 +112,24 @@ func TestPipelineReplayRecordWaitsForLog(t *testing.T) {
 			other = nil
 		}
 	}
-	in := pipelineInputs{env: testNowEnv(""), version: "0.0.0-test", newID: eventlog.NewEventID}
-	in.lockBudget = func() time.Duration { release(); return LocalDeadline }
-	in.now = func() time.Time {
-		if !contended && len(pipelineRecords(t, home)) > 0 {
-			if lock, err := fslock.Acquire(t.Context(), filepath.Join(home, "events", ".lock"), fslock.Options{Budget: 1}); err == nil {
-				other, contended = lock, true
-			}
+	in := pipelineInputs{env: testNowEnv(""), version: "0.0.0-test", now: realNow, newID: eventlog.NewEventID}
+	in.lockBudget = func() time.Duration {
+		if other != nil && len(dedupFiles(t, home)) != 1 {
+			t.Error("the record to replay is not staged before the wait for the lock")
 		}
-		return realNow()
+		release()
+		return LocalDeadline
+	}
+	in.resolving = func(schema.Decision, Request) {
+		if contended {
+			return
+		}
+		lock, err := fslock.Acquire(t.Context(), filepath.Join(home, "events", ".lock"), fslock.Options{Budget: 1})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		other, contended = lock, true
 	}
 	inv, payload := Invocation{Client: "claude-code", Event: "PreToolUse", Home: home}, fmt.Sprintf(envOutboundPayload, 1)
 	first := runPipeline(t.Context(), inv, strings.NewReader(payload), in)
@@ -137,14 +147,18 @@ func TestPipelineReplayRecordWaitsForLog(t *testing.T) {
 	}
 }
 
-// TestPipelineLaterRecordsUseLockBudget: the record that keeps a repeated post-execution event out of the log, and the
-// one that links Cursor's post-execution event to its decision, ask for the budget of the pipeline after the append.
+// TestPipelineLaterRecordsUseLockBudget: the record that links Cursor's post-execution event to its decision is written
+// after the answer and asks for the budget of the pipeline. The one that keeps a repeated post-execution event out of
+// the log is published by the append itself, so nothing waits for the lock again.
 func TestPipelineLaterRecordsUseLockBudget(t *testing.T) {
 	t.Parallel()
 
-	for _, tc := range []struct{ client, event, payload string }{
-		{"claude-code", "PostToolUse", `{"session_id":"acme","cwd":"/tmp","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"tool_response":{"stdout":""},"tool_use_id":"call-1"}`},
-		{"cursor", "preToolUse", `{"conversation_id":"acme","generation_id":"gen-1","cursor_version":"3.21.18","workspace_roots":["/tmp"],"hook_event_name":"preToolUse","tool_name":"Shell","tool_input":{"command":"git status","working_directory":"/tmp"},"tool_use_id":"call-1","cwd":"/tmp"}`},
+	for _, tc := range []struct {
+		client, event, payload string
+		later                  int // waits for the lock after the append
+	}{
+		{"claude-code", "PostToolUse", `{"session_id":"acme","cwd":"/tmp","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"git status"},"tool_response":{"stdout":""},"tool_use_id":"call-1"}`, 0},
+		{"cursor", "preToolUse", `{"conversation_id":"acme","generation_id":"gen-1","cursor_version":"3.21.18","workspace_roots":["/tmp"],"hook_event_name":"preToolUse","tool_name":"Shell","tool_input":{"command":"git status","working_directory":"/tmp"},"tool_use_id":"call-1","cwd":"/tmp"}`, 1},
 	} {
 		t.Run(tc.client, func(t *testing.T) {
 			t.Parallel()
@@ -172,8 +186,11 @@ func TestPipelineLaterRecordsUseLockBudget(t *testing.T) {
 				out.after()
 			}
 
-			if recs := pipelineRecords(t, home); len(recs) != 1 || asked != 1 {
-				t.Errorf("%d records, budget asked %d times after the append; want 1 and 1", len(recs), asked)
+			if recs := pipelineRecords(t, home); len(recs) != 1 || asked != tc.later {
+				t.Errorf("%d records, budget asked %d times after the append; want 1 and %d", len(recs), asked, tc.later)
+			}
+			if _, err := os.Stat(filepath.Join(home, "state", "dedup", dedupKey(tc.client, "call-1", tc.event, "", ""))); err != nil {
+				t.Errorf("the record of the event: %v", err)
 			}
 		})
 	}

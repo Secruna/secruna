@@ -19,6 +19,9 @@ type AzureBypass struct{ agentDetector }
 // Name is the detector name used in rule files.
 func (AzureBypass) Name() string { return "azure_bypass" }
 
+// Version increases whenever the output can change for the same input.
+func (AzureBypass) Version() int { return 3 }
+
 // Kinds includes pipeline completeness and source trigger facts.
 func (AzureBypass) Kinds() []string {
 	return []string{model.KindCIPipeline, model.KindCIJob, model.KindCIStep}
@@ -216,6 +219,9 @@ func azureAgents(ctx context.Context, in DetectInput, hit func(model.Value, mode
 			if err != nil {
 				azureUnknown(&out, n.File)
 				continue
+			}
+			if !powershell {
+				azureNamePrograms(text, facts.Segments)
 			}
 			l := agentLine{at: i, loc: azureLocation(nodes[i])}
 			for k, seg := range facts.Segments {

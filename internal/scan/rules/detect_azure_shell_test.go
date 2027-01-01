@@ -134,6 +134,71 @@ func TestAzureCalledScripts(t *testing.T) {
 	}
 }
 
+// A script file that the rule cannot read leaves the step not assessed, but
+// does not hide the bypass flag of a command that the step shows.
+func TestAzureCalledScriptKeepsFindings(t *testing.T) {
+	const call, agent = `sh "$DIR/install.sh"`, `"$DIR/bin/claude" -p audit --dangerously-skip-permissions`
+	for _, script := range []string{call + "\n" + agent, agent + "\n" + call} {
+		out := dettest.Run(t, circleAgentDetector(t, "azure_bypass"), azureAgentInput(t, "steps:\n"+azureScriptStep("bash", script)))
+		if diff := cmp.Diff([]string{"--dangerously-skip-permissions"}, azureEvidence(out, "flag")); diff != "" {
+			t.Errorf("%q: %s", script, diff)
+		}
+		if len(out.Unassessed) != 1 {
+			t.Errorf("%q: unassessed %+v, want one record", script, out.Unassessed)
+		}
+	}
+}
+
+// A program in a directory that a variable names is judged by its name, as in
+// a literal path, when the whole path is one quoted word. Any other variable
+// program, and one that runs its arguments, stays not assessed.
+func TestAzureVariableDirectory(t *testing.T) {
+	const flag = "--dangerously-skip-permissions"
+	hit := []string{flag}
+	for _, tc := range []struct {
+		name, kind, script string
+		want               []string
+		unassessed         bool
+	}{
+		{"agent", "bash", `"$DIR/claude" -p audit ` + flag, hit, false},
+		{"agent after a wrapper", "bash", `exec "${DIR}/bin/claude" -p audit ` + flag, hit, false},
+		{"agent in a shell body", "bash", "bash -c '\n\"$DIR/claude\" " + flag + " '", hit, false},
+		{"another program", "bash", `"$DIR/scanner" "$@" -- "$TARGET"`, nil, false},
+		{"programs with a common prefix", "bash", "\"$DIR/scan-base\" x\nif true; then \"$DIR/scan\"; fi", nil, false},
+		{"unquoted", "bash", "$DIR/scanner audit", nil, true},
+		{"unquoted between empty quotes", "bash", `""$DIR/scanner"" audit`, nil, true},
+		{"quoted name only", "bash", `$DIR"/scanner" audit`, nil, true},
+		{"quoted elsewhere", "bash", "echo \"$DIR/scanner\"\n$DIR\"/scanner\" audit", nil, true},
+		{"escaped elsewhere", "bash", "echo \"$DIR/scanner\"\n$DIR/scan\\ner audit", nil, true},
+		{"variable name", "bash", `"$DIR/$NAME" audit`, nil, true},
+		{"variable program", "bash", `"$PROGRAM" audit`, nil, true},
+		{"default value", "bash", `"${DIR:-bin}/scanner" audit`, nil, true},
+		{"script file", "bash", `"$DIR/scan.sh" audit`, nil, true},
+		{"batch file", "bash", `"$DIR/scan.cmd" audit`, nil, true},
+		{"script of a shell", "bash", `sh "$DIR/scanner"`, nil, true},
+		{"shell", "bash", `"$DIR/bash" -c 'claude ` + flag + `'`, nil, true},
+		{"wrapper", "bash", `"$DIR/env" claude ` + flag, nil, true},
+		{"interpreter", "bash", `"$DIR/python3" run.py`, nil, true},
+		{"find", "bash", `"$DIR/find" . -exec claude ` + flag + ` ';'`, nil, true},
+		{"PowerShell", "pwsh", `& "$DIR/scanner" audit`, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := dettest.Run(t, circleAgentDetector(t, "azure_bypass"), azureAgentInput(t, "steps:\n"+azureScriptStep(tc.kind, tc.script)))
+			if diff := cmp.Diff(tc.want, azureEvidence(out, "flag")); diff != "" {
+				t.Error(diff)
+			}
+			if (len(out.Unassessed) != 0) != tc.unassessed {
+				t.Errorf("unassessed %+v, want %v", out.Unassessed, tc.unassessed)
+			}
+		})
+	}
+	const install = `"$DIR/npm" install -g @anthropic-ai/claude-code`
+	out := dettest.Run(t, circleAgentDetector(t, "azure_unpinned"), azureAgentInput(t, "steps:\n"+azureScriptStep("bash", install)+"- bash: claude -p audit\n"))
+	if diff := cmp.Diff([]string{"@anthropic-ai/claude-code"}, azureEvidence(out, "reference")); diff != "" || len(out.Unassessed) != 0 {
+		t.Errorf("install: %s %+v", diff, out.Unassessed)
+	}
+}
+
 // Every entry of the shared CLI and bypass lists works in an Azure step.
 func TestAzureSharedLists(t *testing.T) {
 	for _, v := range rules.BuiltinListValues("gha_agent_clis") {

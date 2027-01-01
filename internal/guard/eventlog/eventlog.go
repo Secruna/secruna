@@ -194,6 +194,15 @@ func notDurable(what string, err error) error {
 // nothing; when the lock does not come free within the budget it stays there for the next holder, and
 // Append returns nil. Every error wraps ErrNotWritable, or ErrNotDurable once the line is written.
 func (l *Log) Append(ctx context.Context, rec event.Record) error {
+	return l.AppendThen(ctx, rec, nil)
+}
+
+// AppendThen is Append that calls then, when set, under the same lock hold once the record and its head
+// are written, so that a file that belongs to the record is published without a second wait for the lock.
+// then must be as short as a rename (NFR-3.5). It is not called when the append fails before that point,
+// nor when the record is kept in events/pending for a later holder of the lock (Append returns nil then,
+// and the file is not published); an error after it (unlock, strict fsync, close) wraps ErrNotDurable.
+func (l *Log) AppendThen(ctx context.Context, rec event.Record, then func()) error {
 	budget := l.budget()
 	first := &lockWait{left: min(budget, spoolAfter)}
 
@@ -203,7 +212,7 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 	}
 
 	if err == nil {
-		err = l.appendOne(ctx, rec, "", first)
+		err = l.appendOne(ctx, rec, "", first, then)
 	}
 
 	if !lockMissed(err) {
@@ -218,7 +227,7 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 
 	name, serr := l.spool(rec)
 	if serr != nil {
-		if err = l.appendOne(ctx, rec, "", rest); lockMissed(err) {
+		if err = l.appendOne(ctx, rec, "", rest, then); lockMissed(err) {
 			err = errors.Join(err, notWritable("save the record for the next holder of the lock", serr))
 		}
 
@@ -241,7 +250,8 @@ func (l *Log) Append(ctx context.Context, rec event.Record) error {
 }
 
 // appendOne appends rec under one lock. waiting is the name of its file in events/pending, or "".
-func (l *Log) appendOne(ctx context.Context, rec event.Record, waiting string, w *lockWait) error {
+// then, when set, runs under that lock once the record and its head are written (AppendThen).
+func (l *Log) appendOne(ctx context.Context, rec event.Record, waiting string, w *lockWait, then func()) error {
 	p, err := l.prepare(rec)
 	if err != nil {
 		return err
@@ -280,6 +290,10 @@ func (l *Log) appendOne(ctx context.Context, rec event.Record, waiting string, w
 	}
 
 	f, err := l.appendLocked(p, first, fl, &s)
+
+	if err == nil && then != nil {
+		then()
+	}
 
 	inLog := err == nil || errors.Is(err, ErrNotDurable)
 	if waiting != "" && inLog && !l.cfg.Strict {

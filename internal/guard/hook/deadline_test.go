@@ -91,6 +91,11 @@ func TestPipelinePublishesDecisionAroundAppend(t *testing.T) {
 				return time.Second
 			}
 			runPipeline(t.Context(), Invocation{Client: "claude-code", Event: event, Home: home}, strings.NewReader(payload), in)
+			// The duplicate record is published in the append's own hold of the lock, so no later wait may
+			// ask for the budget: the answer must be settled by the time the pipeline returns.
+			if _, logged := known.settled(fired()); logged && len(pipelineRecords(t, home)) > 0 {
+				after = true
+			}
 
 			if !during || !after {
 				t.Errorf("answer published before the append %v, settled after it %v; want both", during, after)
