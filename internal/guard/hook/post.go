@@ -233,9 +233,10 @@ func maintenance(gate *writeGate, home string, log *eventlog.Log, envelope func(
 		return gate.write(func(ctx context.Context) error { return log.Append(ctx, rec) })
 	}
 	lock, err := fslock.Acquire(ctx, filepath.Join(home, "state", "maintenance.lock"), fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}})
-	if errors.Is(err, fslock.ErrTimeout) {
-		// Another hook holds the lock and does the work. Parallel hooks that fall due together
-		// must not each add a record.
+	if errors.Is(err, fslock.ErrTimeout) || errors.Is(err, context.Canceled) {
+		// Another hook holds the lock and does the work, or the wall-time cap ended before the lock
+		// was tried and a later hook does it. Neither is a refused lock: a record would survive the
+		// cut in events/pending, and the next hook would append it.
 		return
 	}
 	if err != nil {

@@ -593,11 +593,20 @@ func TestHookSpawnerUsesTheTimeout(t *testing.T) {
 	}
 }
 
-// TestHelperProcess is not a test: it is the child of TestTimeCommandKillsHungProcess.
+// TestHelperProcess is not a test: it is the child of TestTimeCommandKillsHungProcess and TestHookEndClasses.
 func TestHelperProcess(t *testing.T) {
 	t.Parallel()
 
-	if os.Getenv("BENCHHOOK_HELPER") != "hang" {
+	switch os.Getenv("BENCHHOOK_HELPER") {
+	case "hang":
+	case "kill":
+		if p, err := os.FindProcess(os.Getpid()); err == nil {
+			_ = p.Kill()
+		}
+	case "crash":
+		_, _ = os.Stderr.WriteString("panic: test\n\ngoroutine 1 [running]:\n")
+		os.Exit(2)
+	default:
 		return
 	}
 

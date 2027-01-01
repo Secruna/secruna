@@ -195,8 +195,8 @@ func (l *Log) replaceHead(s *staged, h head) error {
 	return nil
 }
 
-// pruneTmp deletes, under the lock, head temporary files more than staleTmp older than the head:
-// a hook killed between stage and the rename leaves its file behind. A younger file may still be
+// pruneTmp deletes, under the lock, temporary files of the head and of waiting records more than staleTmp
+// older than the head: a hook killed before the rename leaves its file behind. A younger file may still be
 // renamed. Both times are file times; the log's clock (injectable, possibly skewed) is not used.
 func (l *Log) pruneTmp() {
 	headInfo, err := os.Stat(l.path(stateDir, headFile))
@@ -213,7 +213,7 @@ func (l *Log) pruneTmp() {
 
 	for _, e := range entries {
 		name := e.Name()
-		if !strings.HasPrefix(name, headFile+".") || !strings.HasSuffix(name, ".tmp") {
+		if !strings.HasPrefix(name, headFile+".") && !strings.HasPrefix(name, pendingTmp) || !strings.HasSuffix(name, ".tmp") {
 			continue
 		}
 

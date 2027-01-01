@@ -19,8 +19,8 @@ import (
 
 // The shell parser of scan-engine §3.1: *.sh, *.bash, *.zsh and shell
 // profiles, and the shell text inside package.json scripts, Makefile and
-// justfile recipes, Taskfile commands, Dockerfile RUN, CMD and ENTRYPOINT
-// lines, devcontainer.json and compose commands (extract_scripts.go), workflow
+// justfile recipes, Taskfile commands, Dockerfile RUN, CMD, ENTRYPOINT and
+// HEALTHCHECK lines, devcontainer.json and compose commands (extract_scripts.go), workflow
 // run: blocks and hook or helper command strings (ShellScripts). Each script
 // is parsed with
 // mvdan.cc/sh/v3/syntax, the parser pkg/classify uses, in the Bash dialect, or
@@ -45,7 +45,8 @@ type ShellCommand struct {
 	// Fallback is set when the script did not parse and the command is a
 	// line of the lines parser.
 	Fallback bool
-	// Truncated is set when the text was longer than MaxLineBytes and cut.
+	// Truncated is set when the text was longer than MaxLineBytes and cut, or
+	// when the script is a value that was cut before it was parsed.
 	Truncated bool
 }
 
@@ -76,6 +77,11 @@ type Script struct {
 	raw bool
 	// templated marks text with {{…}} interpolations of just or Task.
 	templated bool
+	// masked, when set, is the text to parse instead of Text, with the same
+	// length and line breaks: the references to make variables are words in it.
+	masked string
+	// truncated marks text that is only the start of a longer value.
+	truncated bool
 }
 
 // shellTemplate matches an interpolation, and the {{{{ with which just writes
@@ -89,6 +95,9 @@ var shellTemplate = sync.OnceValues(func() (*regexp.Regexp, error) { //nolint:go
 // are not taken for shell syntax and every offset is also one of Text. ok is
 // false when the interpolations cannot be found.
 func (s Script) source() (src string, ok bool) {
+	if s.masked != "" {
+		return s.masked, len(s.masked) == len(s.Text)
+	}
 	if !s.templated {
 		return s.Text, true
 	}
@@ -186,6 +195,7 @@ func ShellScripts(ctx context.Context, in Input, scripts []Script) (*ShellDoc, [
 			doc.Fallback = true
 		}
 		for _, c := range cmds {
+			c.Truncated = c.Truncated || s.truncated
 			if len(c.Text) > MaxLineBytes {
 				c.Text, c.Truncated = cutLine(c.Text), true
 				where := at

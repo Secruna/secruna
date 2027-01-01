@@ -29,6 +29,11 @@ lookup below it waits on the automounter (about 11 ms on the reference Mac, thre
 normalise step), and a report with `/home` paths measured the automounter rather than the hook. Reports on
 Linux are unchanged; a macOS report from before that date is not comparable with a later one.
 
+No stored baseline and no CI job limits the median (p50) of a hook process: since 2027-01-01 NFR-3.1 reports it and
+limits only p95 (50 ms) and p99 (150 ms) per hook process and p95 (100 ms) per Cursor tool call on the reference
+machine (ADR 0039; before that date also p50 20 ms). The step timings of `--steps` are engineering targets for
+attribution and gate nothing.
+
 `benchhook concurrency` (jobs `concurrency and kill`, NFR-3.5) keeps no baseline here: it gates the lock hold
 times at p99 ≤ 20 ms and p99.9 ≤ 100 ms and prints the maximum without gating it (ADR 0038, 2026-12-31; before
 that date p99 ≤ 5 ms and maximum ≤ 20 ms). The record count, the chain and the kill test stay hard gates.
