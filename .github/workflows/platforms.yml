@@ -500,7 +500,7 @@ jobs:
         shell: bash
         env:
           TYPST_VERSION: 0.15.1
-          TYPST_SHA256: "" # SHA-256 of typst-x86_64-pc-windows-msvc.zip of v0.15.1 (not recorded yet)
+          TYPST_SHA256: "19ce3551153c2fe7ee9fa2f95208310c8f4d3209fedb699e0333faf8913f6736" # SHA-256 of typst-x86_64-pc-windows-msvc.zip of v0.15.1 (release asset digest, checked by download)
         run: |
           set -euo pipefail
           if ! command -v pdftotext; then echo "Job setup: pdftotext is not on PATH."; exit 1; fi
