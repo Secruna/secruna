@@ -4,6 +4,7 @@
 package classify
 
 import (
+	json "encoding/json/v2"
 	"slices"
 	"strings"
 
@@ -125,6 +126,7 @@ type classifier struct {
 	hosts     []string
 	limits    []string
 	funcs     map[string]verdict // functions defined so far (§6.2)
+	redirs    []*syntax.Redirect // redirections inherited from compound commands
 	words     int
 	inPipe    bool
 	decoded   bool // a decoder ran in an earlier stage of the current pipeline
@@ -213,6 +215,10 @@ func (c *classifier) visit(node syntax.Node, depth int) verdict {
 	syntax.Walk(node, func(n syntax.Node) bool {
 		switch n := n.(type) {
 		case *syntax.Stmt:
+			if isCompound(n.Cmd) && len(n.Redirs) > 0 {
+				v.merge(c.compound(n, depth))
+				return false
+			}
 			switch cmd := n.Cmd.(type) {
 			case nil, *syntax.CallExpr, *syntax.DeclClause:
 				v.merge(c.segment(n, depth))
@@ -242,6 +248,23 @@ func (c *classifier) visit(node syntax.Node, depth int) verdict {
 		}
 		return true
 	})
+	return v
+}
+
+// compound carries the enclosing redirects into each command, restoring them
+// afterwards. Redirect bodies remain data until a shell or interpreter reads them.
+func (c *classifier) compound(s *syntax.Stmt, depth int) verdict {
+	saved := c.redirs
+	c.redirs = append(slices.Clip(saved), s.Redirs...)
+	inner := *s
+	inner.Redirs = nil
+	v := c.visit(&inner, depth)
+	c.redirs = saved
+	for _, r := range s.Redirs {
+		if r.Hdoc == nil && r.Op != syntax.WordHdoc {
+			v.merge(c.visit(r, depth))
+		}
+	}
 	return v
 }
 
@@ -349,6 +372,10 @@ func (c *classifier) substitutions(s *syntax.Stmt, depth int) (inner verdict, su
 // effective program. rule names the table entry or the form that decided.
 func (c *classifier) effective(seg Segment, s *syntax.Stmt, depth int) (e Effective, v verdict, rule, sub string) {
 	e, words, local, tooMany := unwrapShallow(seg)
+	if c.words += e.split; c.words > MaxWords {
+		c.limits = append(c.limits, LimitWords)
+		return e, verdict{class: ClassUnknown}, LimitWords, ""
+	}
 	spec, interp := interpreterFor(e.Program)
 	switch {
 	case tooMany:
@@ -380,6 +407,15 @@ func (c *classifier) effective(seg Segment, s *syntax.Stmt, depth int) (e Effect
 	}
 	if e.Form == FormPlain && !tooMany {
 		v, rule, sub = c.plain(e)
+		if decl, ok := declarationAssignment(s); ok && (rule == "" || v.class == ClassRead) {
+			v, rule = verdict{class: ClassRead}, "assignment"
+			for _, as := range decl.Args {
+				e.sensitiveAssign(as.Name.Value)
+			}
+			if slices.Contains(e.Tags, TagIndirection) {
+				v.merge(failClosed())
+			}
+		}
 		if body := findBody(e.Args); e.Program == "find" && body != "" {
 			v.merge(c.body(body, true, depth))
 		}
@@ -399,6 +435,21 @@ func (c *classifier) effective(seg Segment, s *syntax.Stmt, depth int) (e Effect
 	return e, v, rule, sub
 }
 
+// declarationAssignment accepts only scalar assignments without declaration
+// options. Arithmetic, array and nameref declarations are not read exceptions.
+func declarationAssignment(s *syntax.Stmt) (*syntax.DeclClause, bool) {
+	d, ok := s.Cmd.(*syntax.DeclClause)
+	if !ok || len(d.Args) == 0 {
+		return nil, false
+	}
+	for _, as := range d.Args {
+		if as.Naked || as.Name == nil || as.Index != nil || as.Array != nil || as.Value == nil {
+			return nil, false
+		}
+	}
+	return d, true
+}
+
 // plain is the verdict of an ordinary program: its table entry or the
 // read_programs list; a program that neither knows is unknown without tags
 // (§6.6 rule 3). A call of a function defined earlier in the input is the
@@ -413,6 +464,9 @@ func (c *classifier) plain(e Effective) (v verdict, rule, sub string) {
 	}
 	m := c.t.MatchEntry(e.Program, e.Args)
 	v, rule, sub = verdict{m.Class, m.Tags}, m.Rule, m.Subcommand
+	if rule == "" {
+		v, rule = c.auxiliary(e)
+	}
 	if rule == "" && slices.Contains(c.t.ReadPrograms.Programs, e.Program) {
 		v, rule = verdict{class: ClassRead}, "read_programs"
 	}
@@ -424,6 +478,37 @@ func (c *classifier) plain(e Effective) (v verdict, rule, sub string) {
 		return v, "function", ""
 	}
 	return v, rule, sub
+}
+
+// auxiliary reads the DNS and indirection rows that live outside programs.
+// Decoder conditions use the ordinary entry matcher, including option boundaries.
+func (c *classifier) auxiliary(e Effective) (verdict, string) {
+	if class, ok := c.t.dnsClass(e.Program); ok {
+		return verdict{class: class, tags: []string{TagNetwork}}, "dns_programs"
+	}
+	for _, row := range c.t.IndirectionPrograms {
+		if row["program"] != e.Program {
+			continue
+		}
+		data, err := json.Marshal(row)
+		var r indirectionShape
+		if err != nil || json.Unmarshal(data, &r) != nil {
+			return failClosed(), "invalid:indirection_programs"
+		}
+		if r.When == nil {
+			r.When = &c.t.noWhen
+		}
+		entry := &entryRow{Class: r.Class, When: r.When}
+		if entry.compile() != nil {
+			return failClosed(), "invalid:indirection_programs"
+		}
+		line := cmdline{base: &progRow{Program: e.Program}}
+		args := line.parse(entry, e.Args, 0, nil)
+		if line.holds(entry, &args) {
+			return verdict{class: r.Class, tags: r.Tags}, "indirection_programs"
+		}
+	}
+	return verdict{class: ClassUnknown}, ""
 }
 
 // shell applies the shell rows of §6.4 and sets e.Form.
@@ -538,20 +623,24 @@ func (c *classifier) body(text string, literal bool, depth int) verdict {
 
 // literal reports whether the words tail[from:to] are written without an
 // expansion or substitution; tail are the last words of the simple command
-// of s. Words that cannot be found in s (env -S splits a word) are not
-// literal.
+// of s. If env -S split a word, all source words must be literal: splitEnv
+// already rejects expansion and escape syntax in the split value.
 func (c *classifier) literal(s *syntax.Stmt, tail []string, from, to int) bool {
 	call, _ := s.Cmd.(*syntax.CallExpr)
-	if call == nil || len(tail) > len(call.Args) {
+	if call == nil {
 		return false
 	}
-	off := len(call.Args) - len(tail)
-	for i := from; i < to; i++ {
-		if wd := call.Args[off+i]; !isLiteral(wd) || c.w.word(wd) != tail[i] {
-			return false
+	if len(tail) <= len(call.Args) {
+		off, matched := len(call.Args)-len(tail), true
+		for i := from; i < to; i++ {
+			wd := call.Args[off+i]
+			matched = matched && isLiteral(wd) && c.w.word(wd) == tail[i]
+		}
+		if matched {
+			return true
 		}
 	}
-	return true
+	return !slices.ContainsFunc(call.Args, func(w *syntax.Word) bool { return !isLiteral(w) })
 }
 
 func isLiteral(wd *syntax.Word) bool {
@@ -575,7 +664,7 @@ func isLiteral(wd *syntax.Word) bool {
 // unless a later redirect replaces stdin. A literal here-document is returned
 // as written: the shell that reads it removes the quoting.
 func (c *classifier) stdinText(s *syntax.Stmt) (text string, literal, ok bool) {
-	for _, r := range s.Redirs {
+	for _, r := range slices.Concat(c.redirs, s.Redirs) {
 		if r.N != nil {
 			if strings.TrimLeft(r.N.Value, "0") != "" {
 				continue

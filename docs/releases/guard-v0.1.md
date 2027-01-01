@@ -15,8 +15,8 @@ The [Guard user guide](../guard/README.md) describes the commands, and
 - One YAML policy, compiled into the settings and hooks of Claude Code, Cursor and Codex at user scope, and of
   Claude Code at system scope ([capability matrix](../guard/capabilities.md)).
 - The commands `secruna guard init`, `validate`, `test`, `apply`, `status`, `doctor`, `log`, `report`, `explain`,
-  `except`, `pause` and `trust`, and `secruna guard approve` for local grants. `secruna guard remove` is not
-  offered on the command line.
+  `except`, `pause` and `trust`, and `secruna guard approve` for local grants. See
+  [Removal](#removal) for the distinction between the removal implementation and the available commands.
 - Local decisions per tool call: `auto`, `ask` or `blocked`.
   <!-- claim: CLM-guard-control-down-local -->
   When Control is unreachable, the hook gives the same answer to a call that the policy decides locally as `auto` or `blocked`.
@@ -120,7 +120,9 @@ The corpus is a fixed list. It does not show how often a command outside it is c
 
 NFR-3.4 and NFR-3.9 are not assessed. They require a replay of at least 5,000 recorded tool calls under the
 `baseline` template, with no legitimate call blocked and a median of at most 5 Ask decisions per developer-day. No
-result is recorded in `docs/claims-evidence/`.
+result is recorded in `docs/claims-evidence/`. The release measurement requirements remain unmet: "not assessed"
+is not a passing replay result. A recorded replay must supply the call count, legitimate blocks, review of every
+Ask and median Asks per developer-day, together with its evidence file, before these requirements can be met.
 
 | Measurement | Result | Limit |
 |---|---|---:|
@@ -149,10 +151,34 @@ No version of Claude Code, Cursor CLI or Codex has a passing run of the weekly c
    On Codex, a crashed, killed or timed-out hook lets the call run.
    Codex has no option to change this. It also has no native Ask from hooks, so Guard blocks the call and uses a
    [local grant](../guard/approve.md).
-3. **Claude Code 2.1.274 to 2.1.294 also runs the call when the hook fails.** Enforce mode on these versions needs
-   `--allow-fail-open`; from 2.1.295 the hook is installed with the client's fail-closed option.
-4. **Removal.** `secruna guard remove` is not offered on the command line. `guard apply` keeps a copy of each
-   existing file it changes and records its path in `~/.secruna/state/applied.json`.
+3. **Claude Code hook failure.**
+   <!-- claim: CLM-guard-claude-failure -->
+   Claude Code 2.1.274 to 2.1.294 runs the call when the hook fails; enforce mode needs `--allow-fail-open`, while versions from 2.1.295 support the fail-closed option.
+   These are the [documented capabilities](../guard/capabilities.md#capabilities-per-client-version), not a passing
+   compatibility run.
+4. **Removal.** See [Removal](#removal) below.
+
+### Removal
+
+<!-- claim: CLM-guard-remove-unregistered -->
+In this source checkout, `secruna guard remove` is not registered as a command.
+The 0.1.5 and 0.1.9 changelog entries describe the removal implementation, which its tests call directly; they
+do not establish that the released binary exposes it. The command registration in
+[`internal/cli/guard_apply.go`](../../internal/cli/guard_apply.go) omits `newGuardRemove`; the tests invoke it
+through [`guard_remove_export_test.go`](../../internal/cli/guard_remove_export_test.go).
+
+Both commands below were run from this checkout's repository root. They exit 0 and print the parent Guard help,
+whose available-command list contains no `remove` entry; the second does not print removal help. This checks the
+current source, not a downloaded release binary; the latter has not been assessed here.
+
+```sh
+tools/go run ./cmd/secruna guard --help
+tools/go run ./cmd/secruna guard remove --help
+```
+
+<!-- claim: CLM-guard-apply-backup -->
+At user scope, `guard apply` keeps a copy of each existing file it changes and records the backup path in its installation manifest.
+See the [installation guide](../guard/quickstart.md#4-install).
 
 ### Windows failures (tier 2)
 
