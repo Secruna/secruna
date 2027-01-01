@@ -57,6 +57,8 @@ func TestMCP50Corpus(t *testing.T) {
 // BenchmarkHookProcessMCP50 measures Start through Wait using the latency harness,
 // including process startup and all hook steps, with no overhead subtraction.
 // Run with -benchtime=500x on an idle host; fewer than 100 samples are not assessed.
+// It fails above the per hook process limits of NFR-3.1, p95 50 ms and p99 150 ms. The
+// median is reported as p50-ms and not limited (ADR 0039).
 func BenchmarkHookProcessMCP50(b *testing.B) {
 	bin := filepath.Join(b.TempDir(), "secruna")
 	goTool := "../../tools/go"
@@ -133,7 +135,7 @@ func BenchmarkHookProcessMCP50(b *testing.B) {
 	}{{"p50", s.P50}, {"p95", s.P95}, {"p99", s.P99}, {"max", s.Max}} {
 		b.ReportMetric(metric.value, fmt.Sprintf("%s-ms", metric.name))
 	}
-	if s.N < 100 || s.P50 > 20 || s.P95 > 50 || s.P99 > 150 {
-		b.Fatalf("full-process MCP latency: n=%d p50=%.3f p95=%.3f p99=%.3f ms; require >=100 samples and <=20/50/150 ms", s.N, s.P50, s.P95, s.P99)
+	if s.N < 100 || s.P95 > 50 || s.P99 > 150 {
+		b.Fatalf("full-process MCP latency: n=%d p50=%.3f p95=%.3f p99=%.3f ms; require >=100 samples, p95 <= 50 ms and p99 <= 150 ms (p50 reported)", s.N, s.P50, s.P95, s.P99)
 	}
 }
