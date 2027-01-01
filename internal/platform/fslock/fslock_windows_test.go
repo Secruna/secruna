@@ -8,8 +8,32 @@ package fslock
 import (
 	"os"
 	"path/filepath"
+	"sync"
+	"syscall"
 	"testing"
 )
+
+// TestWindowsLockProceduresShared checks that concurrent callers reuse the
+// same lazy procedures, retaining their resolved addresses between lock calls.
+func TestWindowsLockProceduresShared(t *testing.T) {
+	const callers = 16
+	var got [callers][2]*syscall.LazyProc
+	var wg sync.WaitGroup
+	for i := range got {
+		wg.Go(func() {
+			got[i][0], got[i][1] = windowsLockProcedures()
+		})
+	}
+	wg.Wait()
+	for _, pair := range got {
+		if pair[0] == nil || pair[1] == nil || pair[0] == pair[1] {
+			t.Fatal("expected distinct lock and unlock procedures")
+		}
+		if pair != got[0] {
+			t.Fatal("concurrent callers did not share the lazy procedures")
+		}
+	}
+}
 
 // TestLockFileExExcludesOtherHandle (guard-runtime §16): LockFileEx on one handle makes a
 // second handle of the same file report "held" (false, no error) instead of an error, and the
