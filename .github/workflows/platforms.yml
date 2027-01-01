@@ -123,7 +123,15 @@ jobs:
       - name: Install the pinned tools the unit tests run (golangci-lint, gitleaks, actionlint, bin/.venv)
         run: make tools TOOLS="golangci-lint gitleaks zizmor actionlint"
       - name: Unit tests with the race detector (G4)
-        run: make test TEST_TIMEOUT=60m
+        run: |
+          set -euo pipefail
+          # The SARIF upload tests use inherit_errexit, absent from macOS Bash 3.2.
+          if ! "$(brew --prefix bash)/bin/bash" -c 'shopt -s inherit_errexit' 2>/dev/null; then
+            brew install bash
+          fi
+          export PATH="$(brew --prefix bash)/bin:$PATH"
+          bash -c 'shopt -s inherit_errexit'
+          make test TEST_TIMEOUT=60m
       # The composite action; the same steps as the job `action (ubuntu-24.04)` of action-test.yml.
       - name: "Action: build secruna from the working tree"
         shell: bash
