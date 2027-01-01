@@ -66,22 +66,11 @@ func TestAppendThenRunsUnderTheLock(t *testing.T) {
 }
 
 // TestAppendThenSkippedOnFailure: a record that is not in the log, or whose head is not written, publishes nothing.
+// A record that misses the lock is kept for the next holder instead (TestAppendThenSkippedWhenKept).
 func TestAppendThenSkippedOnFailure(t *testing.T) {
 	t.Parallel()
 
 	for name, inject := range map[string]func(t *testing.T, l *Log){
-		"lock": func(t *testing.T, l *Log) {
-			t.Helper()
-
-			lk, err := fslock.Acquire(t.Context(), l.path(eventsDir, lockFile), fslock.Options{})
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			t.Cleanup(func() { _ = lk.Release() })
-
-			l.cfg.Lock = fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}}
-		},
 		"write": func(_ *testing.T, l *Log) {
 			open := l.open
 			l.open = func(name string, flag int, perm os.FileMode) (*os.File, error) {
@@ -109,5 +98,33 @@ func TestAppendThenSkippedOnFailure(t *testing.T) {
 				t.Error("AppendThen with a fault succeeded")
 			}
 		})
+	}
+}
+
+// TestAppendThenSkippedWhenKept: a record that does not get the lock within the budget is kept in
+// events/pending for the next holder and Append returns nil, but the callback does not run: the record is
+// not in the log yet, so nothing that belongs to it is published.
+func TestAppendThenSkippedWhenKept(t *testing.T) {
+	t.Parallel()
+
+	clk := &testClock{now: day(24)}
+	l := openLog(t, t.TempDir(), clk, nil)
+	mustAppend(t, l, clk, day(24), "test.a")
+
+	lk, err := fslock.Acquire(t.Context(), l.path(eventsDir, lockFile), fslock.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = lk.Release() })
+
+	l.cfg.Lock = fslock.Options{Budget: time.Nanosecond, Sleep: func(time.Duration) {}}
+
+	if err := l.AppendThen(t.Context(), record(t, clk, day(24), "test.b"), func() { t.Error("the callback ran") }); err != nil {
+		t.Fatalf("AppendThen of a kept record: %v", err)
+	}
+
+	if ents, err := os.ReadDir(l.pendingPath("")); err != nil || len(ents) != 1 {
+		t.Errorf("%d waiting records (%v), want 1", len(ents), err)
 	}
 }

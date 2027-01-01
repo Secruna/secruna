@@ -10,6 +10,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -95,11 +96,63 @@ func writeHolds(stderr io.Writer, key string, holds []time.Duration) {
 	}
 }
 
+// benchLines writes the diagnostic lines of one hook process: at most one failure line and one line of
+// hold times, whether the pipeline ends or the watchdog ends the process.
+type benchLines struct {
+	mu           sync.Mutex
+	stderr       io.Writer
+	log          holdSource
+	failed, held bool // the line is written
+	count        int  // hold times on the line
+}
+
+func (b *benchLines) opened(l holdSource) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.log = l
+}
+
+// write writes the lines that are still missing. No kind is no failure.
+func (b *benchLines) write(kind FailureKind, cause string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if kind != "" && !b.failed {
+		b.failed = true
+		line := map[string]string{"hook_failure": string(kind)}
+		if cause != "" {
+			line["cause"] = cause
+		}
+		_ = json.NewEncoder(b.stderr).Encode(line)
+	}
+	if b.held {
+		return
+	}
+	b.held = true
+	var holds []time.Duration
+	if b.log != nil {
+		holds = b.log.Holds()
+	}
+	b.count = len(holds)
+	writeHolds(b.stderr, "lock_hold_ns", holds)
+}
+
+// writeAfter writes the hold times that followed those of the line.
+func (b *benchLines) writeAfter() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.log == nil {
+		return
+	}
+	if later := b.log.Holds(); len(later) > b.count {
+		writeHolds(b.stderr, "lock_hold_after_ns", later[b.count:])
+	}
+}
+
 // withBenchlock runs the pipeline. In a benchlock build (on) it sets the clock from SECRUNA_TEST_NOW
 // and the split-write pause from SECRUNA_TEST_TEAR_PAUSE (unparsable: input_invalid, which blocks)
 // and, after the pipeline appended, writes the log's lock hold times to stderr as one JSON line
 // {"lock_hold_ns":[…]}. The holds of appends in the maintenance after the answer follow, once it
-// ends, on a line {"lock_hold_after_ns":[…]}.
+// ends, on a line {"lock_hold_after_ns":[…]}. When the watchdog ends the process, it writes the lines.
 func withBenchlock(on bool, stderr io.Writer, in pipelineInputs, run func(pipelineInputs) answer) answer {
 	if !on {
 		return run(in)
@@ -114,8 +167,12 @@ func withBenchlock(on bool, stderr io.Writer, in pipelineInputs, run func(pipeli
 	}
 	in.now = now
 	in.tearPause = pause
-	var log holdSource
-	in.opened = func(l holdSource) { log = l }
+	lines := &benchLines{stderr: stderr}
+	in.opened = lines.opened
+	if in.failures != nil {
+		report := func(kind FailureKind) { lines.write(kind, "") }
+		in.failures.reporter.Store(&report)
+	}
 	var first atomic.Pointer[FailureKind]
 	in.failed = func(k FailureKind) { first.CompareAndSwap(nil, &k) }
 	var timedOut atomic.Bool
@@ -125,25 +182,15 @@ func withBenchlock(on bool, stderr io.Writer, in pipelineInputs, run func(pipeli
 	if kind := first.Load(); kind != nil {
 		reported = *kind
 	}
-	if reported != "" {
-		// cause tells a record lost to lock contention apart from one lost to a write error (NFR-3.5).
-		line := map[string]string{"hook_failure": string(reported)}
-		if reported == FailureLogNotWritable && timedOut.Load() {
-			line["cause"] = "lock_timeout"
-		}
-		_ = json.NewEncoder(stderr).Encode(line)
+	cause := ""
+	if reported == FailureLogNotWritable && timedOut.Load() {
+		cause = "lock_timeout" // tells a record lost to lock contention apart from one lost to a write error (NFR-3.5)
 	}
-	var holds []time.Duration
-	if log != nil {
-		holds = log.Holds()
-	}
-	writeHolds(stderr, "lock_hold_ns", holds)
-	if after := out.after; after != nil && log != nil {
+	lines.write(reported, cause)
+	if after := out.after; after != nil {
 		out.after = func() {
 			after()
-			if later := log.Holds(); len(later) > len(holds) {
-				writeHolds(stderr, "lock_hold_after_ns", later[len(holds):])
-			}
+			lines.writeAfter()
 		}
 	}
 	return out

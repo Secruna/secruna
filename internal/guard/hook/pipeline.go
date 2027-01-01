@@ -108,8 +108,8 @@ const residentLimit = 20 << 20
 const lockMargin = 200 * time.Millisecond
 
 // lockBudget returns the longest wait for the lock of the log or of the compiled policies with left
-// until the hook's deadline. A record dropped while time is left is lost for nothing; a wait up to
-// the deadline would let the watchdog answer. With nothing left (maintenance after a late answer) it is the default.
+// until the hook's deadline. The log keeps a record that does not get its lock for the next holder; a wait
+// up to the deadline would let the watchdog answer. With nothing left (maintenance after a late answer) it is the default.
 func lockBudget(left time.Duration) time.Duration {
 	if left <= lockMargin {
 		return fslock.DefaultBudget
@@ -234,7 +234,7 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		return answer{}
 	}
 	stamp := now()
-	log, err := eventlog.Open(eventlog.Config{Home: inv.Home, ChainID: chainID(inv.Home), OS: runtime.GOOS, Version: in.version, Now: now, NewID: newID, LockBudget: in.lockBudget, TearPause: in.tearPause})
+	log, err := eventlog.Open(eventlog.Config{Home: inv.Home, ChainID: chainID(inv.Home), OS: runtime.GOOS, Version: in.version, Now: now, NewID: newID, LockBudget: in.lockBudget, Kept: known.kept, TearPause: in.tearPause})
 	if err != nil {
 		if p.handling != handleEvaluate {
 			countLogFailure(ctx, inv.Home, stamp)
@@ -410,9 +410,11 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 	})
 	recordOutcome := func(ruleID, decisionEventID string) answer {
 		env := envelope()
+		settle := known.computed(answer{}, env.ID)
 		replay := stageDedup(ctx, inv.Home, key, dedupRecord{CreatedAt: stamp, RuleID: ruleID, EventID: env.ID})
 		publish := func(ctx context.Context, rec event.Record) error { return appendThen(ctx, rec, replay) }
 		_, err := postOutcome(ctx, publish, env, call, event.Outcome{Outcome: p.result, ToolDurationMS: &p.durationMS, DecisionEventID: decisionEventID, ActionFingerprint: a.Fingerprint, RuleID: ruleID})
+		settle(err)
 		replay.settle(err)
 		if err != nil {
 			countLogFailure(ctx, inv.Home, stamp)
@@ -621,8 +623,10 @@ func runPipeline(ctx context.Context, inv Invocation, input io.Reader, in pipeli
 		env.ID = cmp.Or(decisionID, env.ID)
 		rec, err := event.NewDecision(env, call, d, event.Resolved{Resolution: string(res.Resolution), DecisionRef: auditDecisionRef(res.DecisionID), Approval: res.Mismatch, Paused: paused, DurationMS: now().Sub(stamp).Milliseconds()})
 		if err == nil {
+			settle := known.computed(renderResult(inv.Client, inv.Event, res), rec.ID)
 			replay := stageDedup(ctx, inv.Home, key, decided(d, res, rec.ID))
 			err = slot.append(ctx, func() error { return appendThen(ctx, rec, replay) })
+			settle(err)
 			replay.settle(err)
 		}
 		if err != nil {
