@@ -4,6 +4,7 @@
 package policies
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -297,6 +298,66 @@ func TestBaselineTempFilesEveryPath(t *testing.T) {
 			if got.Decision != string(tc.decision) || got.RuleID != tc.rule {
 				t.Errorf("%s, %s: %s by %s, want %s by %s", kind, tc.name, got.Decision, got.RuleID, tc.decision, tc.rule)
 			}
+		}
+	}
+}
+
+// TestBaselineShellTestsOnDevice: the shell commands of the embedded tests of baseline, and routine
+// commands on temporary files, get the expected decision in the classification that the hook uses
+// too, not only in the embedded test runner.
+func TestBaselineShellTestsOnDevice(t *testing.T) {
+	doc, _ := parseEmbedded(t, "baseline.yaml")
+	probe := *doc
+	probe.Mode = policy.ModeEnforce
+	device := "linux"
+	if runtime.GOOS == "darwin" {
+		device = "darwin" // /tmp is a link there, and the scope temp holds its target
+	}
+	const work = "/nonexistent/repo"
+	paths, roots := action.PathContext{OS: device, Home: "/nonexistent/home", Cwd: work}, []string{work}
+	scopes, err := action.NewScopes(paths, roots, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merged := policy.Merge([]policy.Source{{Doc: loadBuiltin(t)}, {Doc: &probe}}, policy.MergeOptions{})
+	p, err := policy.NewPolicy(merged, policy.Sets{Builtin: scopes, Paths: paths, WorkspaceRoots: roots})
+	if err != nil {
+		t.Fatal(err)
+	}
+	table, err := merged.ClassifyTable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const auto, ask, blocked = policy.DecisionAuto, policy.DecisionAsk, policy.DecisionBlocked
+	tests := []policy.Test{
+		{Action: policy.TestAction{Shell: "go test ./... > /tmp/out.log 2>&1; tail -5 /tmp/out.log"}, Expect: policy.Expect{Decision: auto}},
+		{Action: policy.TestAction{Shell: "grep -n FAIL /tmp/out.log | head"}, Expect: policy.Expect{Decision: auto}},
+		{Action: policy.TestAction{Shell: "cd /tmp && rm -rf ."}, Expect: policy.Expect{Decision: blocked}},
+		{Action: policy.TestAction{Shell: "grep -n FAIL /tmp/out.log && git push"}, Expect: policy.Expect{Decision: ask}},
+		{Action: policy.TestAction{Shell: "cat /tmp/.env"}, Expect: policy.Expect{Decision: blocked}},
+		{Action: policy.TestAction{Shell: "cat ~/notes/todo.txt"}, Expect: policy.Expect{Decision: ask}},
+	}
+	embedded := 0
+	for _, x := range doc.Tests {
+		if x.Action.Shell != "" && x.Session == "" {
+			tests = append(tests, x)
+			embedded++
+		}
+	}
+	if embedded < 20 {
+		t.Errorf("%d embedded tests of shell commands, want at least 20", embedded)
+	}
+	for _, x := range tests {
+		a := &action.Action{Kind: "shell", Client: "claude-code", CWD: work, WorkspaceRoots: roots, Shell: &schema.ActionShell{Command: x.Action.Shell, Dialect: "posix"}}
+		a.Session.Mode = "interactive"
+		s := policy.ClassifyAction(a, paths, scopes, table, policy.ClassifyScope{})
+		s.Now = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+		want := x.Expect.Decision
+		if x.Expect.Then != nil { // the short form, expect: auto
+			want = x.Expect.Then.Decision
+		}
+		if got := policy.Evaluate(s, p); got.Decision != string(want) || x.Expect.Rule != "" && got.RuleID != x.Expect.Rule {
+			t.Errorf("%s: %s by %s, want %s %s", x.Action.Shell, got.Decision, got.RuleID, want, x.Expect.Rule)
 		}
 	}
 }
