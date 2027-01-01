@@ -7,7 +7,7 @@ Stored benchmark baselines per operating system and architecture.
 | Licence | Apache-2.0 |
 | First release | Scan v0.1 (S1) |
 | Design | Design notes (private): nfr §9, tech-stack §6, scan-engine §11 |
-| Status | `policy-evaluate200-darwin-arm64.txt` and `policy-evaluate200-linux-amd64.txt`: the output of `BenchmarkEvaluate200`, neither recorded on the M1 reference; `TestEvaluate200Baseline` compares their allocations with the code, no gate compares their times. `scan-linux-amd64.txt` (the gate of the job `bench-scan`) is a measurement, recorded on a linux/amd64 machine with `GOMAXPROCS` 4. `scan-darwin-arm64.txt` is **not recorded yet**: until it is measured on the M1 reference, `make bench` fails there. `baseline-linux-amd64.json` (the gate of the job `latency`) is **not recorded yet**: the owner copies it from the report of a `bench` run on `ubuntu-latest`; until then that gate fails. `baseline-windows-amd64.json` (the job `latency (windows)` of `platforms.yml`) is **not recorded yet** either: until the owner copies it from the report of that job, the job only reports |
+| Status | `policy-evaluate200-darwin-arm64.txt` and `policy-evaluate200-linux-amd64.txt`: the output of `BenchmarkEvaluate200`, neither recorded on the M1 reference; `TestEvaluate200Baseline` compares their allocations with the code, no gate compares their times. `scan-linux-amd64.txt` (the gate of the job `bench-scan`) is a measurement, recorded on a linux/amd64 machine with `GOMAXPROCS` 4. `scan-darwin-arm64.txt` is **not recorded yet**: until it is measured on the M1 reference, `make bench` fails there. `baseline-linux-amd64.json` (the gate of the job `latency`) is a measurement: the report of the `bench` run 52944959877 on `ubuntu-latest` (2026-12-31, commit e65a2c30, 500 runs, 20 warm-up, the enrolled path), recorded on the maintainer's approval of 2027-01-01; per hook process p95 16.9-20.3 ms, per Cursor tool call p95 31.3-36.0 ms, peak RSS 34.6 MiB. `baseline-windows-amd64.json` (the job `latency (windows)` of `platforms.yml`) is **not recorded yet** either: until the owner copies it from the report of that job, the job only reports |
 
 `latency.json` is the output of `benchhook latency` (schema `secruna.bench.latency/v1`): p50, p95, p99
 and maximum in milliseconds per client and event (`per_process`), per Cursor tool call (`per_call`, the
@@ -28,6 +28,11 @@ since 2026-12-31, `/Users/alice` on macOS. On macOS `/home` is an automount poin
 lookup below it waits on the automounter (about 11 ms on the reference Mac, three of them in the parse and
 normalise step), and a report with `/home` paths measured the automounter rather than the hook. Reports on
 Linux are unchanged; a macOS report from before that date is not comparable with a later one.
+
+No stored baseline and no CI job limits the median (p50) of a hook process: since 2027-01-01 NFR-3.1 reports it and
+limits only p95 (50 ms) and p99 (150 ms) per hook process and p95 (100 ms) per Cursor tool call on the reference
+machine (ADR 0039; before that date also p50 20 ms). The step timings of `--steps` are engineering targets for
+attribution and gate nothing.
 
 `benchhook concurrency` (jobs `concurrency and kill`, NFR-3.5) keeps no baseline here: it gates the lock hold
 times at p99 ≤ 20 ms and p99.9 ≤ 100 ms and prints the maximum without gating it (ADR 0038, 2026-12-31; before
