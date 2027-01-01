@@ -14,9 +14,15 @@ the currently pinned v1.0.1 does not include it.
 
 ## [Unreleased]
 
+### Security
+
+- No security-relevant change since 0.2.0.
+
+## [0.2.0] - 2027-01-01
+
 ### Added
 
-- Documentation only, the binary is unchanged: the [Guard v0.1 release notes](docs/releases/guard-v0.1.md) with the measured latency, memory and classification figures, the client versions tested and the known limits. The latency budget (NFR-3.1) and the lock budget of the event log (NFR-3.5) are not met, and the replay of recorded tool calls (NFR-3.4, NFR-3.9) is not assessed; its release measurement requirements remain unmet. <!-- claim: CLM-guard-hook-latency --> On an Apple M4, one Guard hook process of `v0.1.9-rc.1` with a 200-rule policy took p50 111 to 171 ms, p95 139 to 287 ms and p99 174 to 2014 ms across the clients and events of the second of two runs; the p50 and p95 of the first run were higher.
+- Documentation only, the binary is unchanged: the [Guard v0.1 release notes](docs/releases/guard-v0.1.md) with the measured latency, memory, classification and replay figures, the client versions tested and the known limits. On the reference machine the hook meets its latency limits (NFR-3.1; the median is reported only) and the event log its lock limits (NFR-3.5); the replay of recorded tool calls under `baseline` does not meet NFR-3.4 and NFR-3.9. <!-- claim: CLM-guard-hook-latency --> On an Apple M4, one Guard hook process of build `0.1.9-270-gfb515097` with a 200-rule policy took p50 29 to 32 ms, p95 38 to 49 ms and p99 45 to 92 ms across the clients and events of two runs.
 
 ### Fixed
 
@@ -501,7 +507,8 @@ measurements and the known gaps.
   record that still contains the home directory, the user name as a path segment, or the user name as a whole word
   in `cwd`, `repo.root` or `paths`; the user name inside a longer word or in an encoded form is not detected.
 
-[Unreleased]: https://github.com/Secruna/secruna/compare/v0.1.9...HEAD
+[Unreleased]: https://github.com/Secruna/secruna/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Secruna/secruna/compare/v0.1.9...v0.2.0
 [0.1.9]: https://github.com/Secruna/secruna/compare/v0.1.8...v0.1.9
 [0.1.8]: https://github.com/Secruna/secruna/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/Secruna/secruna/compare/v0.1.6...v0.1.7
