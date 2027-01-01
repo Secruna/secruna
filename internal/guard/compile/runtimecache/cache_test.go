@@ -290,6 +290,69 @@ exceptions:
 	}
 }
 
+// TestCacheRepositoryTrustDecision checks an explicit denial, acceptance by content hash,
+// revocation of unchanged content, and rejection of an edit after acceptance.
+func TestCacheRepositoryTrustDecision(t *testing.T) {
+	c, repo, events := fixture(t)
+	writePolicy(t, filepath.Join(c.Home, "policy.yaml"), document("ask"))
+	baseline := lookup(t, c, repo)
+	path := filepath.Join(repo.Root, ".secruna", "policy.yaml")
+	text := document("blocked")
+	approved, calls := "", 0
+	expectedDigest := ""
+	c.Trusted = func(_ context.Context, got Repository, digest string) (bool, error) {
+		calls++
+		if got != repo || digest != expectedDigest {
+			t.Fatal("trust callback did not receive the repository and current content hash")
+		}
+		return digest == approved, nil
+	}
+	for _, step := range []struct {
+		name, text, approved string
+		trusted, hit         bool
+	}{
+		{"deny invalid content", "invalid repository document", "", false, true},
+		{"deny valid content", text, "", false, true},
+		{"accept content hash", text, policy.Digest([]byte(text)), true, false},
+		{"accept cached content", text, policy.Digest([]byte(text)), true, true},
+		{"revoke cached content", text, "", false, true},
+		{"accept again", text, policy.Digest([]byte(text)), true, true},
+		{"deny edited content", text + "# edited\n", policy.Digest([]byte(text)), false, true},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			writePolicy(t, path, step.text)
+			approved, expectedDigest = step.approved, policy.Digest([]byte(step.text))
+			before := calls
+			r := lookup(t, c, repo)
+			if calls == before {
+				t.Fatal("lookup did not ask the trust authority")
+			}
+			if r.Hit != step.hit || r.LastGood || r.FailureKind != "" {
+				t.Fatalf("lookup: hit=%t, last_good=%t, failure=%q", r.Hit, r.LastGood, r.FailureKind)
+			}
+			hasRepo := slices.ContainsFunc(r.Policy.Layers, func(l policy.CompiledLayer) bool { return l.Layer == policy.LayerRepo })
+			if hasRepo != step.trusted {
+				t.Fatalf("repository layer present=%t, trusted=%t", hasRepo, step.trusted)
+			}
+			want := policy.DecisionAsk
+			if step.trusted {
+				want = policy.DecisionBlocked
+				if r.InputsDigest == baseline.InputsDigest || r.Policy.PolicyHash == baseline.Policy.PolicyHash {
+					t.Fatal("accepted repository did not change the cache identity")
+				}
+			} else if r.InputsDigest != baseline.InputsDigest || r.Policy.PolicyHash != baseline.Policy.PolicyHash {
+				t.Fatal("denied repository changed the cache identity")
+			}
+			if got := decision(t, r.Policy); got != want {
+				t.Fatalf("decision=%s, want %s", got, want)
+			}
+			if len(*events) != 0 {
+				t.Fatal("repository trust decision produced a policy error")
+			}
+		})
+	}
+}
+
 func TestCacheRefuses(t *testing.T) {
 	for _, input := range []string{"", "unknown: true\n", document("maybe"), strings.Repeat("x", policy.MaxFileSize+1), "version: 1\nname: acme\nrules:\n  - {id: bad, when: {path_any_in: absent}, then: auto, reason: Unknown scope.}\n"} {
 		c, repo, _ := fixture(t)
