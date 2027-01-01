@@ -87,7 +87,8 @@ of the text does.
 | CLM-feed-invalid-never-active | A local feed that is unsigned, signed by an unknown key or altered after signing is ignored with the diagnostic `feed_invalid`, and the embedded feed stays in use. | docs/scan/feed.md | test:internal/scan/feed#TestInvalidLocalFeedNeverBecomesActive | test | S2 | active |
 | CLM-windows-scan-gate | A failure of the Scan rule-fixture, end-to-end or corpus tests in the Windows job fails the job that the release workflow needs. | docs/release-notes/scan-v0.2.md | test:tools/benchhook#TestWindowsReleaseGate | test | S2 | active |
 | CLM-scan-org-bench-simulated | In the simulated benchmark `bench-org-300`, the organisation-mode library scanned 300 repositories in 4m30.75s of simulated time with 1005 requests, within the budget of 15 minutes. | docs/release-notes/scan-v0.2.md | doc:docs/release-notes/scan-v0.2-performance.md#scan-v02-performance-simulated-organisation-mode | doc | S2 | active |
-| CLM-guard-hook-latency | On an Apple M4, one Guard hook process of `v0.1.9-rc.1` with a 200-rule policy took p50 111 to 171 ms, p95 139 to 287 ms and p99 174 to 2014 ms across the clients and events of the second of two runs; the p50 and p95 of the first run were higher. | CHANGELOG.md; docs/releases/guard-v0.1.md | doc:docs/releases/guard-v0.1.md#hook-latency | doc | G1 | active |
+| CLM-guard-hook-latency | On an Apple M4, one Guard hook process of build `0.1.9-270-gfb515097` with a 200-rule policy took p50 29 to 32 ms, p95 38 to 49 ms and p99 45 to 92 ms across the clients and events of two runs. | CHANGELOG.md; docs/releases/guard-v0.1.md | test:docs/releases#TestGuardNotesStateTheEvidence | test | G1 | active |
+| CLM-guard-replay | In a replay of 34,053 recorded tool calls under the `baseline` template in enforce mode, Guard blocked 3,084 calls of normal work and asked a median of 288 times per developer-day. | docs/releases/guard-v0.1.md | test:docs/releases#TestGuardNotesStateTheEvidence | test | G1 | active |
 | CLM-guard-classifier-corpus | On the labelled command corpus, no command labelled `publish` or `outbound` is classified `read` or `local`, and at least 98 % of the commands outside the obfuscation set get their label. | docs/releases/guard-v0.1.md | test:pkg/classify#TestCorpus | test | G1 | active |
 | CLM-guard-control-down-local | When Control is unreachable, the hook gives the same answer to a call that the policy decides locally as `auto` or `blocked`. | docs/releases/guard-v0.1.md | test:internal/guard/hook#TestControlDownKeepsLocalDecisions | test | G1 | active |
 | CLM-guard-hook-best-effort | Hooks are not a security boundary on any client. | docs/releases/guard-v0.1.md | doc:docs/guard/limits.md#limits-of-the-hook-model | doc | G1 | active |
@@ -130,21 +131,13 @@ against the identity of the signing workflow, `sha256sum --check --strict`, an S
 The install-matrix row describes an enforced time limit, not a published performance measurement; the same test
 asserts that the job `install` lists five platforms and fails a cell at 300 seconds.
 
-The Guard latency row reports a missed budget (NFR-3.1), not a met one. Its measurement is
-`docs/claims-evidence/latency-2026-12-28.json`. `make claims` accepts a Markdown heading, not a JSON file, as a
-document backing. The row currently points to the release notes that publish the claim: this is circular backing,
-not independent evidence, and leaves NFR-0.14 unmet for this claim. A passing claims check does not resolve that gap.
-The test `docs/releases#TestGuardNotesStateTheEvidence` compares the notes and the row with the JSON file and fails
-when the file is absent, but it is not in `testdata/required-tests.yaml`. The claims check itself does not require
-the JSON file. Closing this gap requires direct evidence-file backing in the check, or independent backing with
-an enforced test that requires the evidence file.
-The replay requirements NFR-3.4 and NFR-3.9 have no row: no replay result is recorded. Their release requirements
-remain unmet; the absence of a result is not evidence of zero legitimate blocks or of meeting the Ask budget.
-
-The Guard README and user-guide claims are not fully registered: adding rows also requires markers in those
-texts. The release notes' measured memory and concurrency figures still have no independent backing accepted
-by the claims check. Their source is `docs/claims-evidence/latency-2026-12-28.json`, which the check cannot use
-directly as a document backing. These gaps leave NFR-0.14 unmet even when the marked claims pass the check.
+The Guard latency row reports the measurement of 2026-12-31 in `docs/claims-evidence/latency-2026-12-31.json`, judged again on 2027-01-01 under
+ADR 0039 (the median per hook process is reported and has no limit; p95, p99, the Cursor per-call p95, peak memory and
+the lock hold time are limited). The replay row reports `docs/claims-evidence/replay-2027-01-01.json`, whose gate failed: it states measured figures, not a
+met requirement. Both rows are backed by the required test `docs/releases#TestGuardNotesStateTheEvidence`, which
+reads both files, requires the latency result `pass` with its `reevaluation` block, and compares every figure of the
+two rows and of the release notes with them. Removing either file fails that test and with it the required-tests
+gate; removing the test fails `make claims`, naming both rows.
 
 ## Release gate
 

@@ -1103,3 +1103,6 @@ tests:
   - package: github.com/secruna/secruna/tools/repo-checks/langfreeze
     test: TestCheckNegativeControls
     requirements: [FR-3.3, NFR-0.10]
+  - package: github.com/secruna/secruna/docs/releases
+    test: TestGuardNotesStateTheEvidence
+    requirements: [NFR-0.14, NFR-3.1, NFR-3.4, NFR-3.5, NFR-3.9]

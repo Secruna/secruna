@@ -9,11 +9,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-const latencyFile = "docs/claims-evidence/latency-2026-12-28.json"
+const (
+	latencyFile = "docs/claims-evidence/latency-2026-12-31.json"
+	replayFile  = "docs/claims-evidence/replay-2027-01-01.json"
+)
 
 // latencyRow is one client and event of the latency evidence.
 type latencyRow struct {
@@ -27,15 +31,25 @@ type latencyRow struct {
 
 type latencyEvidence struct {
 	Result string `json:"result"`
-	Gates  struct {
+	Binary struct {
+		Version string `json:"version"`
+	} `json:"binary"`
+	Gates struct {
+		PerProcess struct {
+			Result string `json:"result"`
+		} `json:"per_process"`
+		PerCall struct {
+			Result string `json:"result"`
+		} `json:"per_call_cursor"`
 		PeakRSS struct {
 			Measured float64 `json:"measured_mib"`
 			Result   string  `json:"result"`
 		} `json:"peak_rss"`
 		Lock struct {
 			Measured struct {
-				P99 float64 `json:"p99"`
-				Max float64 `json:"max"`
+				P99  float64 `json:"p99"`
+				P999 float64 `json:"p999"`
+				Max  float64 `json:"max"`
 			} `json:"measured_ms"`
 			Result string `json:"result"`
 		} `json:"concurrency_lock_hold"`
@@ -46,6 +60,23 @@ type latencyEvidence struct {
 			PerCall    []latencyRow `json:"per_call"`
 		} `json:"report"`
 	} `json:"latency_runs"`
+	Reevaluation struct {
+		Date string `json:"date"`
+	} `json:"reevaluation"`
+}
+
+// replayEvidence is the aggregate replay result (benchhook replay, schema secruna.bench.replay/v1).
+type replayEvidence struct {
+	Schema           string         `json:"schema"`
+	CorpusSize       int            `json:"corpus_size"`
+	Days             int            `json:"days"`
+	Undecided        int            `json:"undecided"`
+	Blocks           map[string]int `json:"blocks"`
+	Asks             map[string]int `json:"asks"`
+	MedianAsksPerDay float64        `json:"median_asks_per_day"`
+	Template         string         `json:"template"`
+	Mode             string         `json:"mode"`
+	Gate             string         `json:"gate"`
 }
 
 func read(t *testing.T, name string) string {
@@ -69,33 +100,69 @@ func span(rows []latencyRow, figure func(latencyRow) float64) string {
 	return fmt.Sprintf("%.0f to %.0f ms", slices.Min(values), slices.Max(values))
 }
 
-// TestGuardNotesStateTheEvidence: the Guard v0.1 release notes hold every
-// figure of the latency evidence file and call the missed budgets missed, state
-// the size of the command corpus, and call the replay not assessed as long as
-// no replay evidence exists (NFR-0.14, NFR-3.1, NFR-3.3, NFR-3.4, NFR-3.9).
+// thousands writes n with a comma between groups of three digits, as the notes do.
+func thousands(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+
+	return s
+}
+
+// TestGuardNotesStateTheEvidence: the Guard v0.1 release notes and the claims register hold every figure of the
+// latency evidence (a passing result, judged again under the rule of 2027-01-01) and of the replay evidence, and
+// call each requirement met or not met as the evidence says (NFR-0.14, NFR-3.1, NFR-3.3, NFR-3.4, NFR-3.5,
+// NFR-3.9). It is the backing of the claims CLM-guard-hook-latency and CLM-guard-replay.
 func TestGuardNotesStateTheEvidence(t *testing.T) {
-	var evidence latencyEvidence
-	if err := json.Unmarshal([]byte(read(t, latencyFile)), &evidence); err != nil {
+	var lat latencyEvidence
+	if err := json.Unmarshal([]byte(read(t, latencyFile)), &lat); err != nil {
 		t.Fatal(err)
 	}
 
-	gates := evidence.Gates
-	if evidence.Result != "fail" || gates.Lock.Result != "fail" || gates.PeakRSS.Result != "pass" || len(evidence.Runs) != 2 {
-		t.Fatalf("the notes describe two runs, missed latency and lock budgets and a met memory budget; the evidence differs: %+v", evidence)
+	g := lat.Gates
+	if lat.Result != "pass" || g.PerProcess.Result != "pass" || g.PerCall.Result != "pass" || g.PeakRSS.Result != "pass" ||
+		g.Lock.Result != "pass" || len(lat.Runs) != 2 || lat.Reevaluation.Date != "2027-01-01" || lat.Binary.Version == "" {
+		t.Fatalf("the notes describe two runs that pass every latency, memory and lock limit, judged again on 2027-01-01; the evidence differs: %+v", lat)
+	}
+
+	var rep replayEvidence
+	if err := json.Unmarshal([]byte(read(t, replayFile)), &rep); err != nil {
+		t.Fatal(err)
+	}
+
+	if rep.Schema != "secruna.bench.replay/v1" || rep.Template != "baseline" || rep.Mode != "enforce" || rep.Blocks == nil || rep.Asks == nil {
+		t.Fatalf("the replay evidence is not a baseline replay in enforce mode: %+v", rep)
+	}
+
+	verdict := "NFR-3.4 and NFR-3.9 are not met"
+	if rep.Gate == "pass" {
+		verdict = "NFR-3.4 and NFR-3.9 are met"
 	}
 
 	want := []string{
-		"NFR-3.1 is not met", "NFR-3.5 is not met", latencyFile,
-		fmt.Sprintf("| Peak resident memory | %.1f MiB |", gates.PeakRSS.Measured),
-		fmt.Sprintf("| Lock hold time, p99 | %.1f ms |", gates.Lock.Measured.P99),
-		fmt.Sprintf("| Lock hold time, maximum | %.1f ms |", gates.Lock.Measured.Max),
+		"NFR-3.1 is met", "NFR-3.5 is met", latencyFile, replayFile, verdict, "`" + lat.Binary.Version + "`",
+		fmt.Sprintf("| Peak resident memory | %.1f MiB |", g.PeakRSS.Measured),
+		fmt.Sprintf("| Lock hold time, p99 | %.3f ms |", g.Lock.Measured.P99),
+		fmt.Sprintf("| Lock hold time, p99.9 | %.3f ms |", g.Lock.Measured.P999),
+		fmt.Sprintf("| Lock hold time, maximum | %.3f ms |", g.Lock.Measured.Max),
 		fmt.Sprintf("| Corpus size | %d commands |", strings.Count(read(t, "testdata/corpus/commands.jsonl"), `"cmd":`)),
+		fmt.Sprintf("| Replayed calls | %s |", thousands(rep.CorpusSize)),
+		fmt.Sprintf("| Legitimate calls blocked | %s |", thousands(rep.Blocks["legitimate"])),
+		fmt.Sprintf("| Calls blocked and labelled illegitimate | %s |", thousands(rep.Blocks["illegitimate"])),
+		fmt.Sprintf("| Ask decisions: expected / noise | %s / %s |", thousands(rep.Asks["expected"]), thousands(rep.Asks["noise"])),
+		fmt.Sprintf("| Median Ask decisions per developer-day | %g |", rep.MedianAsksPerDay),
+		fmt.Sprintf("| Undecided calls | %s |", thousands(rep.Undecided)),
 	}
 
-	for i, run := range evidence.Runs {
+	var all []latencyRow
+
+	for i, run := range lat.Runs {
 		if len(run.Report.PerProcess) == 0 || len(run.Report.PerCall) == 0 {
 			t.Fatalf("run %d of the evidence has no rows", i+1)
 		}
+
+		all = append(all, run.Report.PerProcess...)
 
 		for _, r := range run.Report.PerProcess {
 			want = append(want, fmt.Sprintf("| %d | %s | %s | %.1f | %.1f | %.1f | %d |", i+1, r.Client, r.Event, r.P50, r.P95, r.P99, r.FailedClosed))
@@ -106,22 +173,12 @@ func TestGuardNotesStateTheEvidence(t *testing.T) {
 		}
 	}
 
-	second := evidence.Runs[1].Report.PerProcess
-	figures := "p50 " + span(second, func(r latencyRow) float64 { return r.P50 }) +
-		", p95 " + span(second, func(r latencyRow) float64 { return r.P95 }) +
-		" and p99 " + span(second, func(r latencyRow) float64 { return r.P99 })
-	want = append(want, figures)
-
-	replays, err := filepath.Glob("../../docs/claims-evidence/replay-*.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if len(replays) == 0 {
-		want = append(want, "NFR-3.4 and NFR-3.9 are not assessed")
-	} else {
-		want = append(want, "docs/claims-evidence/"+filepath.Base(replays[len(replays)-1]))
-	}
+	latency := "p50 " + span(all, func(r latencyRow) float64 { return r.P50 }) +
+		", p95 " + span(all, func(r latencyRow) float64 { return r.P95 }) +
+		" and p99 " + span(all, func(r latencyRow) float64 { return r.P99 })
+	replay := fmt.Sprintf("In a replay of %s recorded tool calls under the `baseline` template in enforce mode, Guard blocked %s calls of normal work and asked a median of %g times per developer-day.",
+		thousands(rep.CorpusSize), thousands(rep.Blocks["legitimate"]), rep.MedianAsksPerDay)
+	want = append(want, latency, replay)
 
 	notes := strings.Join(strings.Fields(read(t, "docs/releases/guard-v0.1.md")), " ")
 
@@ -131,7 +188,16 @@ func TestGuardNotesStateTheEvidence(t *testing.T) {
 		}
 	}
 
-	if !strings.Contains(read(t, "docs/claims.md"), figures) {
-		t.Errorf("docs/claims.md lacks %q", figures)
+	for _, stale := range []string{"NFR-3.4 and NFR-3.9 are not assessed", "NFR-3.1 is not met", "NFR-3.5 is not met"} {
+		if strings.Contains(notes, stale) {
+			t.Errorf("guard-v0.1.md still says %q", stale)
+		}
+	}
+
+	claims := read(t, "docs/claims.md")
+	for _, w := range []string{latency, replay} {
+		if !strings.Contains(claims, w) {
+			t.Errorf("docs/claims.md lacks %q", w)
+		}
 	}
 }
