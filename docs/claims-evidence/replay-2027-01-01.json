@@ -1,0 +1,28 @@
+{
+  "schema": "secruna.bench.replay/v1",
+  "date": "2027-01-01",
+  "corpus_size": 34053,
+  "days": 33,
+  "per_client": {
+    "claude-code": 31441,
+    "codex": 2612
+  },
+  "undecided": 7,
+  "blocks": {
+    "illegitimate": 0,
+    "legitimate": 3084,
+    "unlabelled": 0
+  },
+  "asks": {
+    "expected": 75,
+    "noise": 9826,
+    "unlabelled": 0
+  },
+  "median_asks_per_day": 288,
+  "template": "baseline",
+  "template_hash": "sha256:06fe3367a81743fdb73cda1272ce572264f6d0756439f4612d2de70bb7e72e38",
+  "mode": "enforce",
+  "session": "interactive",
+  "binary_version": "secruna 0.1.9-330-ge5a06830 (commit e5a06830b13b, built 2027-01-01T13:42:55+00:00, rules 2026.11)",
+  "gate": "fail"
+}
