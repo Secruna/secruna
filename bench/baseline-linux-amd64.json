@@ -1,0 +1,127 @@
+{
+  "schema": "secruna.bench.latency/v1",
+  "goos": "linux",
+  "goarch": "amd64",
+  "runs": 500,
+  "warmup": 20,
+  "policy": "gen-policy --rules 200 --scopes 20 --mcp-servers 50",
+  "per_process": [
+    {
+      "client": "claude-code",
+      "event": "PreToolUse",
+      "n": 500,
+      "p50_ms": 14.874,
+      "p95_ms": 20.05,
+      "p99_ms": 62.629,
+      "max_ms": 67.616,
+      "peak_rss_kib": 35396,
+      "failed_closed": 80
+    },
+    {
+      "client": "codex",
+      "event": "PreToolUse",
+      "n": 500,
+      "p50_ms": 15.841,
+      "p95_ms": 19.877,
+      "p99_ms": 66.781,
+      "max_ms": 67.497,
+      "peak_rss_kib": 34048,
+      "failed_closed": 70
+    },
+    {
+      "client": "cursor",
+      "event": "beforeMCPExecution",
+      "n": 500,
+      "p50_ms": 16.717,
+      "p95_ms": 17.697,
+      "p99_ms": 18.261,
+      "max_ms": 19.018,
+      "peak_rss_kib": 32644,
+      "failed_closed": 95
+    },
+    {
+      "client": "cursor",
+      "event": "beforeReadFile",
+      "n": 500,
+      "p50_ms": 15.809,
+      "p95_ms": 16.945,
+      "p99_ms": 18.596,
+      "max_ms": 19.952,
+      "peak_rss_kib": 31748,
+      "failed_closed": 45
+    },
+    {
+      "client": "cursor",
+      "event": "beforeShellExecution",
+      "n": 500,
+      "p50_ms": 19.03,
+      "p95_ms": 20.286,
+      "p99_ms": 67.112,
+      "max_ms": 67.734,
+      "peak_rss_kib": 34328,
+      "failed_closed": 60
+    },
+    {
+      "client": "cursor",
+      "event": "preToolUse",
+      "n": 500,
+      "p50_ms": 15.555,
+      "p95_ms": 19.649,
+      "p99_ms": 20.38,
+      "max_ms": 27.501,
+      "peak_rss_kib": 34240,
+      "failed_closed": 45
+    }
+  ],
+  "per_call": [
+    {
+      "client": "cursor",
+      "event": "beforeMCPExecution",
+      "n": 500,
+      "p50_ms": 30.367,
+      "p95_ms": 31.879,
+      "p99_ms": 32.687,
+      "max_ms": 33.324,
+      "peak_rss_kib": 33028,
+      "failed_closed": 95
+    },
+    {
+      "client": "cursor",
+      "event": "beforeReadFile",
+      "n": 500,
+      "p50_ms": 29.58,
+      "p95_ms": 31.276,
+      "p99_ms": 32.101,
+      "max_ms": 39.812,
+      "peak_rss_kib": 31808,
+      "failed_closed": 45
+    },
+    {
+      "client": "cursor",
+      "event": "beforeShellExecution",
+      "n": 500,
+      "p50_ms": 33.552,
+      "p95_ms": 36.001,
+      "p99_ms": 105.388,
+      "max_ms": 107.655,
+      "peak_rss_kib": 34176,
+      "failed_closed": 60
+    }
+  ],
+  "cache_miss": {
+    "n": 10,
+    "p50_ms": 59.154,
+    "p95_ms": 62.265,
+    "p99_ms": 62.265,
+    "max_ms": 62.265
+  },
+  "harness_overhead": {
+    "n": 500,
+    "p50_ms": 0.538,
+    "p95_ms": 0.6,
+    "p99_ms": 0.637,
+    "max_ms": 0.848
+  },
+  "peak_rss_kib": 35396,
+  "harness_rss_kib": 25036
+}
