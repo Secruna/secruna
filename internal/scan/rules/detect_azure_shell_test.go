@@ -134,6 +134,21 @@ func TestAzureCalledScripts(t *testing.T) {
 	}
 }
 
+// A script file that the rule cannot read leaves the step not assessed, but
+// does not hide the bypass flag of a command that the step shows.
+func TestAzureCalledScriptKeepsFindings(t *testing.T) {
+	const call, agent = `sh "$DIR/install.sh"`, `"$DIR/bin/claude" -p audit --dangerously-skip-permissions`
+	for _, script := range []string{call + "\n" + agent, agent + "\n" + call} {
+		out := dettest.Run(t, circleAgentDetector(t, "azure_bypass"), azureAgentInput(t, "steps:\n"+azureScriptStep("bash", script)))
+		if diff := cmp.Diff([]string{"--dangerously-skip-permissions"}, azureEvidence(out, "flag")); diff != "" {
+			t.Errorf("%q: %s", script, diff)
+		}
+		if len(out.Unassessed) != 1 {
+			t.Errorf("%q: unassessed %+v, want one record", script, out.Unassessed)
+		}
+	}
+}
+
 // A program in a directory that a variable names is judged by its name, as in
 // a literal path, when the whole path is one quoted word. Any other variable
 // program, and one that runs its arguments, stays not assessed.
