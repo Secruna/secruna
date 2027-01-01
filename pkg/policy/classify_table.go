@@ -115,8 +115,9 @@ func ClassifyAction(a *action.Action, paths action.PathContext, scopes *action.S
 	if a.Shell == nil || a.Shell.Dialect != "posix" || a.Shell.Truncated != nil {
 		return s
 	}
+	roots := slices.Concat(a.WorkspaceRoots, tempRoots(paths, scopes))
 	c := classify.Classify(a.Shell.Command, extra.Extend(classify.Scope{
-		Roots: a.WorkspaceRoots, Writable: a.WorkspaceRoots, Home: paths.Home, Cwd: a.CWD, InScope: scopes.InScope,
+		Roots: roots, Writable: roots, Home: paths.Home, Cwd: a.CWD, InScope: scopes.InScope,
 		Normalise: func(word, cwd string) (string, bool, bool) {
 			paths.Cwd = cwd
 			p, info := action.NormalisePath(word, paths)
@@ -164,6 +165,31 @@ func ClassifyAction(a *action.Action, paths action.PathContext, scopes *action.S
 		s.Written = append(s.Written, e.Word)
 	}
 	return s
+}
+
+// tempRoots are the fixed temporary directories of the device that the built-in scope temp holds: a
+// command may read and write below them as below the workspace (guard-classification §6.2). One that
+// links to a place outside the scope is left out, and so is one that holds the home directory: it
+// would take the files of the home with it. The per-user directory of macOS has no fixed name, so a
+// command that names it is classified as one that leaves the workspace.
+func tempRoots(paths action.PathContext, scopes *action.Scopes) []string {
+	paths.Cwd = ""
+
+	home, info := action.NormalisePath("~", paths)
+	if info.Unresolved {
+		return nil
+	}
+
+	var roots []string
+
+	for _, dir := range [...]string{"/tmp", "/var/tmp", "c:/windows/temp"} {
+		p, info := action.NormalisePath(dir, paths)
+		if !info.Unresolved && scopes.InScope(p+"/x", action.ScopeTemp) && !strings.HasPrefix(home+"/", p+"/") {
+			roots = append(roots, p)
+		}
+	}
+
+	return roots
 }
 
 // Resolve returns s with every directory in the form resolve gives it. A read_roots or writable

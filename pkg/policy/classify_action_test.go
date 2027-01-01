@@ -4,6 +4,7 @@
 package policy
 
 import (
+	"runtime"
 	"testing"
 
 	"github.com/secruna/secruna/pkg/action"
@@ -111,6 +112,51 @@ func TestClassifyAction(t *testing.T) {
 			if shell != nil && (shell.Class != "unknown" || shell.Segments != nil) {
 				t.Errorf("shell %+v, want it untouched", shell)
 			}
+		})
+	}
+}
+
+// TestClassifyActionTemp: a shell command may read and write below the temporary directories of the
+// device as it may below the workspace (guard-classification §6.2). What leaves them, runs a file
+// of them or only looks like them stays unknown. A temporary directory that holds the home
+// directory widens nothing: it would take the files of the home with it.
+func TestClassifyActionTemp(t *testing.T) {
+	const work, apart, below = "/nonexistent/work", "/nonexistent/home", "/tmp/acme-home"
+
+	device := "linux"
+	if runtime.GOOS == "darwin" {
+		device = "darwin" // /tmp is a link there, and the scope temp holds its target
+	}
+
+	for _, tc := range []struct{ home, command, class string }{
+		{apart, "grep -n foo /tmp/acme/a.log | head", "read"},
+		{apart, "cd /tmp/acme && ls", "read"},
+		{apart, "grep -rn foo . > /tmp/acme.log", "read"},
+		{apart, "go test ./... > /tmp/acme.log 2>&1; tail -5 /tmp/acme.log", "local"},
+		{apart, "rm -rf /tmp/acme", "local"},
+		{apart, "git push > /tmp/acme.log", "publish"},
+		{apart, "cat /tmp/acme/../../nonexistent/a.txt", "unknown"},
+		{apart, "cat /tmpacme/a.txt", "unknown"},
+		{apart, "cat /nonexistent/other/a.txt", "unknown"},
+		{apart, "cp /tmp/acme.txt ~/a.txt", "unknown"},
+		{apart, "cat /tmp/*/a.txt", "unknown"},
+		{apart, "bash /tmp/acme.sh", "unknown"},
+		{apart, "/tmp/acme/go test", "unknown"},
+		{below, "cat ~/notes.txt", "unknown"},
+		{below, "cat /tmp/acme/a.log", "unknown"},
+	} {
+		t.Run(tc.command+" with home "+tc.home, func(t *testing.T) {
+			paths := action.PathContext{OS: device, Home: tc.home, Cwd: work}
+
+			scopes, err := action.NewScopes(paths, []string{work}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			a := &action.Action{Kind: "shell", CWD: work, WorkspaceRoots: []string{work}, Shell: &schema.ActionShell{Command: tc.command, Dialect: "posix"}}
+			ClassifyAction(a, paths, scopes, nil, ClassifyScope{})
+			equal(t, "class", a.Shell.Class, tc.class)
+			equal(t, "workspace roots", a.WorkspaceRoots, []string{work})
 		})
 	}
 }
