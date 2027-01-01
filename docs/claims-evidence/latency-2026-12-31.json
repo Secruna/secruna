@@ -2,8 +2,8 @@
   "schema": "secruna.claims-evidence.latency/v1",
   "date": "2026-12-31",
   "requirement": "NFR-3.1 (guard-runtime §20.1 item 5) and NFR-3.5 (§20.3) on the reference developer machine",
-  "result": "fail",
-  "summary": "Per hook process p50 29-32 ms, p95 38-49 ms, p99 45-92 ms against 20/50/150 ms; Cursor per tool call p95 68-78 ms against 100 ms; peak RSS 38.9 MiB (limit 40 MiB); concurrency: 16000 of 16000 records, chain intact, lock hold p99 8.761 ms and p99.9 86.574 ms against 20/100 ms (maximum 155.289 ms, reported, not gated). Result: fail.",
+  "result": "pass",
+  "summary": "Per hook process p95 38-49 ms, p99 45-92 ms against 50/150 ms, p50 29-32 ms (reported, not gated: ADR 0039); Cursor per tool call p95 68-78 ms against 100 ms; peak RSS 38.9 MiB (limit 40 MiB); concurrency: 16000 of 16000 records, chain intact, lock hold p99 8.761 ms and p99.9 86.574 ms against 20/100 ms (maximum 155.289 ms, reported, not gated). Result: pass.",
   "policy": "gen-policy --rules 200 --scopes 20 --mcp-servers 50",
   "corpus": "testdata/fixtures/hook-payloads, fixture home /home/alice mapped to /Users/alice on macOS by benchhook (owner decision 2026-12-31: /home is an automount point on macOS; secruna e65a2c30)",
   "conditions": "Agent build sessions on the machine were drained before and during the runs (none killed); desktop applications and Spotlight indexing kept running. The 1-minute load average sampled every 10 s is given per run.",
@@ -27,25 +27,13 @@
   "gates": {
     "per_process": {
       "limits_ms": {
-        "p50": 20,
         "p95": 50,
         "p99": 150
       },
-      "result": "fail",
-      "failures": [
-        "run 1 claude-code PreToolUse p50 30.207 > 20",
-        "run 1 codex PreToolUse p50 29.222 > 20",
-        "run 1 cursor beforeMCPExecution p50 32.19 > 20",
-        "run 1 cursor beforeReadFile p50 29.066 > 20",
-        "run 1 cursor beforeShellExecution p50 29.001 > 20",
-        "run 1 cursor preToolUse p50 31.434 > 20",
-        "run 2 claude-code PreToolUse p50 29.623 > 20",
-        "run 2 codex PreToolUse p50 29.142 > 20",
-        "run 2 cursor beforeMCPExecution p50 32.377 > 20",
-        "run 2 cursor beforeReadFile p50 29.382 > 20",
-        "run 2 cursor beforeShellExecution p50 29.819 > 20",
-        "run 2 cursor preToolUse p50 32.172 > 20"
-      ]
+      "p50": "reported, not gated (ADR 0039)",
+      "p50_measured_ms": "29-32",
+      "result": "pass",
+      "failures": []
     },
     "per_call_cursor": {
       "limit_ms": {
@@ -540,5 +528,35 @@
       "max": 19.4
     },
     "duration_s": 107.3
+  },
+  "reevaluation": {
+    "date": "2027-01-01",
+    "reason": "The maintainer's decision of 2027-01-01 (ADR 0039): NFR-3.1 reports the median per hook process and no longer limits it; p95 <= 50 ms and p99 <= 150 ms per process, p95 <= 100 ms per Cursor tool call, peak RSS < 40 MiB and the lock hold gates of ADR 0038 are unchanged. The measurements of this file are unchanged; only the judgement was made again.",
+    "before": {
+      "result": "fail",
+      "summary": "Per hook process p50 29-32 ms, p95 38-49 ms, p99 45-92 ms against 20/50/150 ms; Cursor per tool call p95 68-78 ms against 100 ms; peak RSS 38.9 MiB (limit 40 MiB); concurrency: 16000 of 16000 records, chain intact, lock hold p99 8.761 ms and p99.9 86.574 ms against 20/100 ms (maximum 155.289 ms, reported, not gated). Result: fail.",
+      "per_process": {
+        "limits_ms": {
+          "p50": 20,
+          "p95": 50,
+          "p99": 150
+        },
+        "result": "fail",
+        "failures": [
+          "run 1 claude-code PreToolUse p50 30.207 > 20",
+          "run 1 codex PreToolUse p50 29.222 > 20",
+          "run 1 cursor beforeMCPExecution p50 32.19 > 20",
+          "run 1 cursor beforeReadFile p50 29.066 > 20",
+          "run 1 cursor beforeShellExecution p50 29.001 > 20",
+          "run 1 cursor preToolUse p50 31.434 > 20",
+          "run 2 claude-code PreToolUse p50 29.623 > 20",
+          "run 2 codex PreToolUse p50 29.142 > 20",
+          "run 2 cursor beforeMCPExecution p50 32.377 > 20",
+          "run 2 cursor beforeReadFile p50 29.382 > 20",
+          "run 2 cursor beforeShellExecution p50 29.819 > 20",
+          "run 2 cursor preToolUse p50 32.172 > 20"
+        ]
+      }
+    }
   }
 }
