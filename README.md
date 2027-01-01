@@ -37,7 +37,7 @@ installation and scan take 300 seconds or more; it has not yet run on a hosted r
 
 <!-- quick-start:begin -->
 ```sh
-VERSION=0.1.9
+VERSION=0.2.0
 curl -fsSLO https://github.com/secruna/secruna/releases/download/v${VERSION}/install-ci.sh
 sh install-ci.sh
 ./.secruna/bin/secruna version
