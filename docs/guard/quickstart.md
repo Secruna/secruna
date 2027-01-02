@@ -3,7 +3,12 @@
 This page takes you from no policy to an enforcing Guard installation for Claude Code at user scope. In this
 build `secruna guard apply` installs into Claude Code, Cursor and Codex (`--client claude-code,cursor,codex`) at
 user scope (`--scope user`), and only into Claude Code at system scope (`--scope system`); project scope is
-refused. The commands below use the defaults `--client claude-code` and `--scope user`.
+refused. The examples assume only Claude Code is detected and use the default user scope.
+
+**Without `--client`, Guard selects all detected supported clients.** To limit the changes to Claude Code, use
+`secruna guard apply --dry-run --client claude-code` and then `secruna guard apply --client claude-code`.
+Check the client list before confirming. For early access, stay in observe mode. Switching to enforcement
+is optional and may interrupt normal work. Back up your settings first. This build lacks a removal command.
 Read [What Guard cannot do](limits.md) before you rely on any decision Guard makes.
 
 You need Claude Code on your `PATH`: at least version 2.1.274 to install, and 2.1.295 to enforce without
