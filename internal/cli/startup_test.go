@@ -109,7 +109,7 @@ func TestCorpusWorkerDeterminism(t *testing.T) {
 			for _, scope := range []string{"repo", "user", "all"} {
 				var outputs []string
 				for _, workers := range []string{"1", "8"} {
-					args := []string{"scan", "--scope", scope, "--deterministic", "--format", "json"}
+					args := []string{"scan", "--scope", scope, "--deterministic", "--format", "json", "--today", "2026-12-03"}
 					if scope != "user" {
 						args = append(args, fx.repo)
 					}
@@ -173,7 +173,7 @@ func TestManyCandidatesWorkerDeterminism(t *testing.T) {
 			}
 		}
 	}
-	args := append([]string{"scan", "--deterministic", "--format", "json"}, repos...)
+	args := append([]string{"scan", "--deterministic", "--format", "json", "--today", "2026-12-03"}, repos...)
 	want := scanWithWorkers(t, bin, work, filepath.Join(work, "home"), work, "1", args...)
 	res := decode(t, want)
 	if len(res.Findings) < 2*copies {
