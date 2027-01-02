@@ -1011,7 +1011,7 @@ func inventoryProblems(raw json.RawMessage) []string {
 func TestScanE2EInventory(t *testing.T) {
 	bin := buildBinary(t)
 	fx := materialiseCorpus(t, "multi-client", t.TempDir())
-	got := runCorpusScan(t, bin, fx, "scan", fx.repo, "--output", "json")
+	got := runCorpusScan(t, bin, fx, "scan", fx.repo, "--output", "json", "--today", "2026-12-03")
 	if got.code != 1 || got.stderr != "" {
 		t.Fatalf("exit %d, stderr %s", got.code, got.stderr)
 	}
@@ -1093,7 +1093,7 @@ func TestScanE2EAgentWorkflowFindings(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		got := runCorpusScan(t, bin, fx, "scan", "--scope", scope, fx.repo, "--output", "json")
+		got := runCorpusScan(t, bin, fx, "scan", "--scope", scope, fx.repo, "--output", "json", "--today", "2026-12-03")
 		if got.code > 1 || got.stderr != "" {
 			t.Fatalf("exit %d, stderr %s", got.code, got.stderr)
 		}
@@ -1809,7 +1809,7 @@ func TestScanClientsExtraResult(t *testing.T) {
 		want.Inventory = slices.DeleteFunc(want.Inventory, func(s server) bool { return s.Client == "claude-desktop" })
 	}
 
-	stdout, stderr, code := runCLI(t, "scan", repo, "--scope", "all", "--output", "json")
+	stdout, stderr, code := runCLI(t, "scan", repo, "--scope", "all", "--output", "json", "--today", "2026-12-03")
 	if code > 1 || stderr != "" {
 		t.Fatalf("scan: exit %d, stderr %s", code, stderr)
 	}
