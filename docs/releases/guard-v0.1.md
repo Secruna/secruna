@@ -8,8 +8,11 @@ which requirements are met, which are not and what has not been assessed. Three 
 2. The replay of recorded tool calls under the `baseline` template does not meet NFR-3.4 and NFR-3.9: it blocked
    3,084 calls of normal work and asked a median of 288 times per developer-day, where
    the limits are 0 and 5. Start in observe mode.
-3. No client version has a passing run of the weekly compatibility job. For this release the compatibility suites
-   run with real clients on one Mac instead; Codex and the Cursor IDE are not verified against a real client.
+3. Compatibility with live clients has not been verified. Real-client testing and the two-week pilot follow
+   publication. Use observe mode for evaluation and review the log before considering enforcement.
+
+The CLI 0.2.0 release includes the embedded Scan feed dated 2026-12-02. When it is over 30 days old, Scan reports
+`feed_stale`. The feed still applies, but it does not cover later entries.
 
 The [Guard user guide](../guard/README.md) describes the commands, and
 [What Guard cannot do](../guard/limits.md) lists the stated limits.
@@ -171,11 +174,9 @@ No version of Claude Code, Cursor CLI or Codex has a passing run of the weekly c
 `secruna guard status` therefore reports `untested_version` for the installed clients. The versions are entered in
 [Client compatibility](../compatibility.md) when a run passes.
 
-For this release the maintainer runs the suites of that job (`test/integration/clients`, `selfprotect` and `native`
-with their real-client flags, and `TestApplyRemoveByteIdentical`) on the release candidate on one Mac, with the real
-Claude Code and Cursor CLI. Codex runs from recorded payloads in those suites, as it does in the job, and the
-Cursor IDE is not run. The result, with the client versions, is added to these notes before the release is
-published.
+Real-client testing on macOS is planned after publication. The suites for Claude Code and Cursor CLI, the
+two-week Guard pilot and verification against a live organization remain outstanding. Recorded payloads are not
+a compatibility result for the installed clients.
 
 ## Known limits
 
@@ -192,9 +193,8 @@ published.
    These are the [documented capabilities](../guard/capabilities.md#capabilities-per-client-version), not a passing
    compatibility run.
 4. **Removal.** See [Removal](#removal) below.
-5. **Compatibility verified on one Mac only.** Codex (recorded payloads only), the Cursor IDE, client versions other
-   than the ones named under [Client versions tested](#client-versions-tested) and clients on Linux and Windows are
-   not verified against a real client in this release, and no weekly run follows client updates yet.
+5. **Compatibility remains unverified.** This includes Claude Code, Codex, Cursor CLI and the Cursor IDE
+   across macOS, Linux and Windows. No weekly run follows client updates yet.
 
 ### Removal
 
