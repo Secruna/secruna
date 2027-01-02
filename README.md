@@ -112,8 +112,8 @@ Evidence live in the private platform repository.
 ## Guard
 
 Guard (`secruna guard`) turns one policy into the settings and hooks of the agent clients. In this build `secruna
-guard apply` installs into Claude Code, Cursor and Codex at user scope (`--client claude-code,cursor,codex`; the
-default is `claude-code`), and only into Claude Code at system scope (`--scope system`). The [Guard user guide](docs/guard/README.md) has a [quick start](docs/guard/quickstart.md), the policy
+guard apply` installs into Claude Code, Cursor and Codex at user scope (`--client claude-code,cursor,codex`; without
+`--client`, all detected supported clients are selected), and only into Claude Code at system scope (`--scope system`). The [Guard user guide](docs/guard/README.md) has a [quick start](docs/guard/quickstart.md), the policy
 language and the commands. Guard evaluates arguments, not traffic: it decides on the arguments an agent client
 passes to its hook and does not see what a program does after it starts. [What Guard cannot do](docs/guard/limits.md)
 lists its stated limits, and the [capability matrix](docs/guard/capabilities.md), generated from the code, shows
@@ -124,6 +124,10 @@ what each client version supports.
 The [Guard quick start](docs/guard/quickstart.md) explains each step. Write a starter policy in observe mode,
 validate it, review the changes, install the hooks, check the installation and read the decisions that Guard
 records:
+
+**Before applying changes**, check every client listed in the dry run. The example assumes only Claude Code
+is detected. To limit installation to Claude Code, add `--client claude-code` to both apply commands.
+Start in observe mode. This build has no `guard remove` command. Keep a backup of your client settings.
 
 <!-- guard-quick-start:begin -->
 ```console
