@@ -148,7 +148,7 @@ func TestRunRulesSpreadsRulesOverThePool(t *testing.T) {
 }
 
 // TestRunRulesFailingRuleFailsClosed injects a fault into one rule's
-// evaluation (a nil rule, which panics inside scoreRule): runRules returns
+// evaluation (a nil rule, rejected before dereferencing it): runRules returns
 // an error and appends no finding, so the scan ends as an internal error
 // with no result instead of crashing the process or reporting a partial,
 // clean-looking unit.

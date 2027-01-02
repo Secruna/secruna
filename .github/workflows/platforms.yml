@@ -521,7 +521,8 @@ jobs:
             "https://github.com/typst/typst/releases/download/v$TYPST_VERSION/typst-x86_64-pc-windows-msvc.zip"
           printf '%s  %s\n' "$TYPST_SHA256" typst.zip | sha256sum --check --strict
           mkdir -p typst
-          unzip -j typst.zip typst-x86_64-pc-windows-msvc/typst.exe -d typst
+          pwsh -NoProfile -NonInteractive -Command 'Expand-Archive -LiteralPath typst.zip -DestinationPath unpacked -ErrorAction Stop'
+          mv unpacked/typst-x86_64-pc-windows-msvc/typst.exe typst/typst.exe
           ./typst/typst.exe --version
           echo "$RUNNER_TEMP/typst" >> "$GITHUB_PATH"
       # Required. It also runs when the setup above failed, so that the criteria that need no PDF tool

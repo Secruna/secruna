@@ -1267,6 +1267,9 @@ func GroupOf(n model.Node) Group {
 // finishFindings. A rule whose hits cannot all be built is not assessed for
 // the unit, and yields no finding (fail closed).
 func scoreRule(ctx context.Context, r *rules.Rule, unit string, ru rules.Unit, lists model.Value) ([]Scored, []schema.NotAssessed, error) {
+	if r == nil {
+		return nil, nil, errors.New("engine: missing rule")
+	}
 	ru.Unparsed = mcpCommandsUnparsed(r, ru.Unparsed)
 	if planOnly(r) {
 		return scorePlan(ctx, r, unit, ru, lists)
