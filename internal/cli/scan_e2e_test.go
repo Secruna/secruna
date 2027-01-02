@@ -883,7 +883,8 @@ func withoutRecords(t *testing.T, md, heading, separator string) string {
 func checkCheckpointMarkdown(t *testing.T, bin string) {
 	t.Helper()
 	fx := materialiseCorpus(t, "multi-client", t.TempDir())
-	got := runCorpusScan(t, bin, fx, "scan", fx.repo, "--output", "md")
+	// Fix the fixture date. TestScanReportsTheFeed covers the 30/31-day warning boundary.
+	got := runCorpusScan(t, bin, fx, "scan", fx.repo, "--output", "md", "--today", "2026-12-03")
 	if got.code != 1 || got.stderr != "" {
 		t.Fatalf("materialised markdown: exit %d, stderr %s", got.code, got.stderr)
 	}
@@ -922,7 +923,7 @@ func checkCheckpointMarkdown(t *testing.T, bin string) {
 			t.Fatal(err)
 		}
 		fx.home = t.TempDir() // no user configuration can mask the broken input
-		got := runCorpusScan(t, bin, fx, "scan", raw, "--output", "md")
+		got := runCorpusScan(t, bin, fx, "scan", raw, "--output", "md", "--today", "2026-12-03")
 		if got.code != 0 || got.stderr != "" {
 			t.Fatalf("raw markdown: exit %d, stderr %s", got.code, got.stderr)
 		}
