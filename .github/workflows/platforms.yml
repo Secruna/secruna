@@ -3,15 +3,33 @@ on: workflow_dispatch
 permissions:
   contents: read
 jobs:
-  scan:
+  windows:
+    # Scan is tier 1 on Windows (FR-2.12, NFR-0.3): the step "Scan: rule-fixture and end-to-end
+    # suites" fails this job, and so does the Scan acceptance suite at its end. Guard and the other
+    # packages stay tier 2 (reported, not blocking).
+    # The Go tests run without the race detector and without make.
+    name: test (windows ${{ matrix.mode }})
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-2022]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+        mode: ['-p=1', '-p=4']
+    runs-on: windows-latest
+    timeout-minutes: 95 # the tier-1 Scan selection of internal/cli adds ~10 min, the Control step up to 10
+    permissions:
+      contents: read
+    outputs: # the determinism results, packed for the job determinism
+      scan_passed_count: ${{ steps.scan_t1.outputs.count }}
+      scan_passed_sha256: ${{ steps.scan_t1.outputs.sha256 }}
+      pack_1: ${{ steps.determinism.outputs.pack_1 }}
+      pack_2: ${{ steps.determinism.outputs.pack_2 }}
+      pack_3: ${{ steps.determinism.outputs.pack_3 }}
+      pack_4: ${{ steps.determinism.outputs.pack_4 }}
+      pack_5: ${{ steps.determinism.outputs.pack_5 }}
+      pack_6: ${{ steps.determinism.outputs.pack_6 }}
+      pack_7: ${{ steps.determinism.outputs.pack_7 }}
+      pack_8: ${{ steps.determinism.outputs.pack_8 }}
     env:
-      GOFLAGS: -mod=readonly
+      GOFLAGS: -mod=readonly ${{ matrix.mode }}
       GOPROXY: https://proxy.golang.org
       GOSUMDB: sum.golang.org
     steps:
@@ -24,21 +42,327 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Trace engine tests
+      - name: Validate managed Windows task
+        shell: pwsh
+        run: ./integrations/mdm/windows/validate-task.ps1
+      - name: Validate managed configuration templates
+        shell: bash
+        run: tools/go test -count=1 ./pkg/schema -run 'TestManaged(ConfigSchema|Templates)$'
+      # Guard on Windows tier 2 (guard-runtime.md §16, NFR-3.7, NFR-0.3): the unit and
+      # conformance suites (paths.jsonl WIN-* vectors) and the hook-io golden files, which run the
+      # built secruna.exe. The summary step lists every failure as a tier-2 known
+      # gap for the release notes.
+      - name: "Guard: unit, conformance and hook-io golden suites"
+        id: guard
         shell: bash
         run: |
-          set -o pipefail
-          go version
-          go test -count=1 -timeout=20m -v ./internal/scan/engine > engine.log 2>&1 || {
-            grep -E '^=== RUN|^--- FAIL|^fatal error|^panic:|^runtime: ' engine.log |tail -25
-            exit 1
-          }
-          tail -3 engine.log
-      - name: Trace classifier tests
+          set +e -o pipefail
+          go test -count=1 ./pkg/... ./internal/guard/... 2>&1 | tee "$RUNNER_TEMP/guard-tests.log"
+          status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+      # The selected golden case starts secruna.exe directly with an argument list. Require
+      # its PASS line as well as a successful command: an empty selection is not evidence.
+      - name: "Guard: hook smoke test without a shell"
+        id: guard_smoke
+        if: ${{ !cancelled() && steps.guard.outcome != 'skipped' }}
         shell: bash
         run: |
-          go test -count=1 -timeout=5m -v ./pkg/classify > classify.log 2>&1 || {
-            grep -E '^=== RUN|^--- FAIL|^fatal error|^panic:|^runtime: ' classify.log |tail -15
+          set +e -o pipefail
+          log="$RUNNER_TEMP/guard-smoke.log"
+          go test -count=1 -v -run '^TestHookIOAll$/^claude-code-PreToolUse-no_objection\.json$' ./internal/guard/hook 2>&1 | tee "$log"
+          status=$?
+          if ! grep -qE '^[[:space:]]*--- PASS: TestHookIOAll/claude-code-PreToolUse-no_objection\.json \(' "$log"; then
+            echo "Required hook smoke pass evidence is missing."
+            status=1
+          fi
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+      - name: "Guard: tier-2 failures in the job summary"
+        if: always()
+        shell: bash
+        env:
+          GUARD_OUTCOME: ${{ steps.guard.outcome }}
+          GUARD_STATUS: ${{ steps.guard.outputs.status }}
+          SMOKE_OUTCOME: ${{ steps.guard_smoke.outcome }}
+          SMOKE_STATUS: ${{ steps.guard_smoke.outputs.status }}
+        run: |
+          log="$RUNNER_TEMP/guard-tests.log"
+          {
+            echo "## Guard on Windows (tier 2)"
+            if [ "$GUARD_OUTCOME" != success ] || [ -z "$GUARD_STATUS" ] || [ ! -s "$log" ]; then
+              echo "The Guard suites did not complete successfully: not assessed."
+            elif [ "$GUARD_STATUS" != 0 ] || grep -qE '^[[:space:]]*--- FAIL|^FAIL|^panic:' "$log"; then
+              echo "The Guard suites failed; list these tier-2 known gaps in the release notes (NFR-0.3):"
+              echo '```'
+              grep -E '^[[:space:]]*--- FAIL|^FAIL|^panic:' "$log" || echo "No failing test line was recorded; see the step log for build errors."
+              echo '```'
+            elif ! grep -qE '^ok[[:space:]]' "$log"; then
+              echo "The Guard suites recorded no passing package: not assessed."
+            else
+              echo "Every package passed."
+            fi
+            if [ "$SMOKE_OUTCOME" != success ] || [ -z "$SMOKE_STATUS" ]; then
+              echo "Smoke test did not complete successfully: not assessed."
+            elif [ "$SMOKE_STATUS" != 0 ]; then
+              echo "Smoke test failed or its exact PASS evidence is missing; list this tier-2 known gap in the release notes."
+            else
+              echo "Smoke test passed with the exact golden subtest PASS evidence."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Tier-1 candidate, promoted after the first green hosted run: enrolment state restricted to the
+      # user (icacls), sync, approvals, locks, console confirmation, scheduled sync, and a spawned sync
+      # that outlives the hook's process group. Until then the step is tier 2: reported, not blocking.
+      # The two named tests need their PASS line: an empty selection is not evidence.
+      - name: "Control: device, platform and detached-sync checks (tier 2: reported, not blocking)"
+        if: ${{ !cancelled() && steps.guard.outcome != 'skipped' }}
+        shell: bash
+        run: |
+          set +e -o pipefail
+          log="$RUNNER_TEMP/control-windows.log"
+          status=0
+          go test -count=1 -v ./internal/controlclient/... ./internal/platform/... > "$log" 2>&1 || status=1
+          go test -count=1 -v -run '^TestSpawnSurvivesGroupTermination$' ./internal/guard/hook >> "$log" 2>&1 || status=1
+          cat "$log"
+          for name in TestSaveDeviceRestrictsHomeToUser TestSpawnSurvivesGroupTermination; do
+            if ! grep -qE "^--- PASS: $name \\(" "$log"; then
+              echo "Required $name pass evidence is missing." | tee -a "$log"
+              status=1
+            fi
+          done
+          {
+            echo "## Control on Windows (tier 2)"
+            if [ "$status" = 0 ]; then
+              echo "Every check passed."
+            else
+              echo "The checks failed; list these tier-2 known gaps in the release notes (NFR-0.3):"
+              echo '```'
+              grep -E '^[[:space:]]*--- FAIL|^FAIL|^panic:|pass evidence is missing' "$log"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Scan on Windows tier 1 (FR-2.12, NFR-0.3): every rule-fixture test (./internal/scan/...)
+      # and the tests of `secruna scan` in ./internal/cli that the -run pattern names: end-to-end,
+      # corpus, rule selection, exit codes, strict mode, redaction, output formats, pre-commit and
+      # upload. TestWindowsTier1Selection keeps the pattern equal to the Linux one and requires the
+      # tests of its name list and those registered for FR-1.x and FR-2.x. The report, feed and
+      # config commands are not in it: they stay tier 2, in the step "Unit suite, other packages". A
+      # failure fails this job, so G28 and the release. The sorted list of passed tests (package and
+      # name; "\" in a name read as "/") goes to the job determinism, which runs the same selection
+      # on Linux and fails when the two lists differ. Both lists hold only the tests built for Linux
+      # and Windows (`determinism common`): a test declared in a file for one OS (//go:build unix,
+      # *_windows_test.go) runs there only and is listed apart.
+      - name: "Scan: rule-fixture and end-to-end suites (tier 1, required)"
+        id: scan_t1
+        shell: bash
+        run: |
+          set -uo pipefail
+          out="$RUNNER_TEMP/scan-t1"; mkdir -p "$out"
+          status=0
+          # Each test binary gets 30 minutes instead of the default 10: internal/scan/engine runs for
+          # minutes on a loaded runner. The limit stays below the job timeout, so that a hang still
+          # prints its diagnostics.
+          go test -count=1 -timeout=30m -json ./internal/scan/... > "$out/scan.json" 2> "$out/stderr.log" || status=$?
+          go test -count=1 -timeout=30m -json -run '^(TestScan|TestCorpus|TestRedactionCorpus|TestSmokeRepository|TestBackslashPaths|TestDeterministicCLITwoRoots|TestClaudePlugin|TestDetectVersionsEndToEnd|TestRules|TestSARIFExit|TestSelectRulesExcludePaths|TestCIOutput|TestLocalActionStrictExit|TestMCPScanNeverUploads|TestPrecommit|TestUpload|TestQueuedScan|TestFinishUpload|TestWindowsPathsFixture|TestJUnit|TestSkippedRules|TestAssembleSystemPaths)' ./internal/cli > "$out/cli.json" 2>> "$out/stderr.log" || status=$?
+          # A test binary that times out or crashes fails its package without a failing test, and go
+          # test attributes the panic to the test that ran: print the output events without a test
+          # (result and time of each package, exit status, start error) and the crash lines.
+          sed -nE '/"Action":"output"/{/"Package":"[^"]*","Output":/p;/"Output":"(panic: |fatal error: |runtime: |Exception 0x|\\t\\tTest[^"]* \([0-9hmsn.]+\)\\n)/p;}' "$out/scan.json" "$out/cli.json" > "$out/package.txt"
+          sed -E 's/^.*"Package":"([^"]*)".*"Output":"(([^"\\]|\\.)*)".*$/\1: \2/' "$out/package.txt"
+          cat "$out/stderr.log"
+          # Diagnostics only: the failing tests and their test-file lines. The shell runs with -e;
+          # sed -n, unlike grep, does not fail when every test passed and no line matches.
+          grep '"Action":"run".*"Package":"github.com/secruna/secruna/internal/scan/engine"' "$out/scan.json" |tail -6 || true
+          sed -nE '/"Action":"fail"/{s/.*"Package":"([^"]*)"(,"Test":"(([^"\\]|\\.)*)")?.*/FAIL \1 \3/;p;}' "$out/scan.json" "$out/cli.json"
+          sed -nE '/"Action":"output".*_test\.go:[0-9]+:/{s/.*"Output":"(([^"\\]|\\.)*)".*/\1/;p;}' "$out/scan.json" "$out/cli.json" > "$out/lines.txt"
+          head -n 200 "$out/lines.txt"
+          grep -hE '"Action":"pass","Package":"[^"]*","Test":' "$out/scan.json" "$out/cli.json" \
+            | sed -E 's/.*"Package":"([^"]*)","Test":"(([^"\\]|\\.)*)".*/\1 \2/; s/\\\\/\//g' | LC_ALL=C sort -u > "$out/passed.txt"
+          # An unreadable or empty list fails here and leaves the outputs empty: never compared.
+          go run ./tools/repo-checks/determinism common -goos linux,windows -out "$out/common.txt" "$out/passed.txt" | tee "$out/common.log"
+          # sha256sum reads stdin: given a Windows path with backslashes it escapes the name and
+          # writes a backslash before the hash, which then never equals the Linux one.
+          count=$(wc -l < "$out/common.txt" | tr -d ' ')
+          sum=$(sha256sum < "$out/common.txt" | cut -d' ' -f1)
+          echo "Passed tests built for Linux and Windows ($count, sha256 $sum):"; cat "$out/common.txt"
+          { echo "count=$count"; echo "sha256=$sum"; } >> "$GITHUB_OUTPUT"
+          { echo "## Scan on Windows: passed tests not built for Linux (not compared)"; echo '```'; cat "$out/common.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$status" != 0 ]; then echo "The Scan suites failed on Windows (tier 1)."; exit 1; fi
+          if ! grep -q ' TestScanE2E$' "$out/passed.txt" || ! grep -q '/internal/scan/rules ' "$out/passed.txt"; then
+            echo "Required Scan pass evidence (TestScanE2E, internal/scan/rules) is missing."; exit 1
+          fi
+      # The rest of the unit suite (the packages other than the Guard and Scan suites above) does not
+      # block a release: its exit status is recorded and the next step lists the failing tests in the
+      # job summary; each one needs an issue in the README section "Windows support".
+      - name: "Unit suite, other packages (tier 2: reported, not blocking)"
+        id: unit
+        shell: bash
+        run: |
+          set +e -o pipefail
+          log="$RUNNER_TEMP/unit-tests.log"
+          {
+            go list ./... | grep -v -e '^github.com/secruna/secruna/pkg/' -e '^github.com/secruna/secruna/internal/guard/' -e '^github.com/secruna/secruna/internal/scan/' | xargs go test -count=1
+          } > "$log" 2>&1
+          status=$?
+          cat "$log"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+      - name: "Unit suite: tier-2 failures in the job summary"
+        if: always()
+        shell: bash
+        env:
+          UNIT_OUTCOME: ${{ steps.unit.outcome }}
+          UNIT_STATUS: ${{ steps.unit.outputs.status }}
+        run: |
+          log="$RUNNER_TEMP/unit-tests.log"
+          {
+            echo "## Scan unit suite on Windows (tier 2)"
+            if [ "$UNIT_OUTCOME" != success ] || [ -z "$UNIT_STATUS" ] || [ ! -s "$log" ]; then
+              echo "The unit suite did not complete successfully: not assessed."
+            elif [ "$UNIT_STATUS" != 0 ] || grep -qE '^[[:space:]]*--- FAIL|^FAIL|^panic:' "$log"; then
+              echo "The unit suite failed. Failing tests; each needs an issue in the README section \"Windows support\" (NFR-0.3):"
+              echo '```'
+              grep -E '^[[:space:]]*--- FAIL|^FAIL|^panic:' "$log" || echo "No failing test line was recorded; see the step log for package discovery or build errors."
+              echo '```'
+            elif ! grep -qE '^ok[[:space:]]' "$log"; then
+              echo "The unit suite recorded no passing package: not assessed."
+            else
+              echo "Every package passed."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      # The binary for the Scan smoke test, the composite action and the determinism scan.
+      - name: "Build secruna.exe from the working tree"
+        shell: bash
+        run: go build -trimpath -o "$RUNNER_TEMP/build/" ./cmd/secruna
+      # Required (NFR-1.5): secruna.exe scans a fixture repository and a fixture user profile
+      # (%USERPROFILE%, %APPDATA%); exit code, findings and "/" in every location.path. A failure
+      # fails this job, so the platform gate and the job `platforms` of release.yml, which every
+      # publishing job of the release needs.
+      - name: "Scan: end-to-end smoke test (required)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/scan-smoke.log"
+          go test -count=1 -v -run '^(TestWindowsSmoke|TestWindowsPathsFixture)$' ./internal/cli 2>&1 | tee "$log"
+          # TestWindowsPathsFixture (FR-2.12): `scan --scope all` of a fixture home with Claude Code,
+          # Cursor and Codex in their Windows locations gives the rule ids of the macOS fixture.
+          for name in TestWindowsSmoke TestWindowsPathsFixture; do
+            if ! grep -qE "^--- PASS: $name \\(" "$log"; then
+              echo "Required $name pass evidence is missing."
+              exit 1
+            fi
+          done
+      # Required (FR-2.12): the machine-wide locations (C:\Program Files, C:\ProgramData) at their real
+      # places. The argument lets the test write its fixture to the system drive of this disposable
+      # runner; it removes the files again and fails if one exists already. Without the argument the
+      # part "installed" does not run, so its PASS line is demanded.
+      - name: "Scan: machine-wide locations on the system drive (required)"
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/scan-machine.log"
+          go test -count=1 -v -run '^TestWindowsPathsFixtureMachine$' ./internal/cli -args machine-paths 2>&1 | tee "$log"
+          if ! grep -qE '^ +--- PASS: TestWindowsPathsFixtureMachine/installed \(' "$log"; then
+            echo "Required TestWindowsPathsFixtureMachine/installed pass evidence is missing."
             exit 1
-          }
-          tail -3 classify.log
+          fi
+      # The composite action; the same steps as the job `action (ubuntu-24.04)` of action-test.yml.
+      - name: "Action: tests of scan.sh and action.yml"
+        shell: bash
+        run: bash integrations/scan-action/test/scan_test.sh "$RUNNER_TEMP/build/secruna$(go env GOEXE)"
+      - name: "Action: serve the build as the release of the action's default version and copy the fixture"
+        id: release
+        shell: bash
+        run: bash integrations/scan-action/test/e2e.sh prepare "$RUNNER_TEMP/build/secruna$(go env GOEXE)"
+      - name: "Action: run the action from the working tree"
+        id: action
+        uses: ./integrations/scan-action # zizmor: ignore[self-repository] tests the checked-out commit
+        env:
+          SECRUNA_ACTION_TEST: "1"
+          SECRUNA_DOWNLOAD_BASE: ${{ steps.release.outputs.base }}
+          CURL_CA_BUNDLE: ${{ runner.temp }}/release/cert.pem
+        with:
+          path: ${{ runner.temp }}/fixture-high-$(touch${IFS}pwned)
+          fail-on: critical
+          format: sarif,json
+          sarif-category: e2e/secruna-action
+      - name: "Action: check the documented outputs"
+        shell: bash
+        env:
+          EXIT_CODE: ${{ steps.action.outputs.exit-code }}
+          FINDINGS: ${{ steps.action.outputs.findings }}
+          FAIL_ON_COUNT: ${{ steps.action.outputs.fail-on-count }}
+          SARIF_FILE: ${{ steps.action.outputs.sarif-file }}
+          JSON_FILE: ${{ steps.action.outputs.json-file }}
+          MARKDOWN_FILE: ${{ steps.action.outputs.markdown-file }}
+        run: bash integrations/scan-action/test/e2e.sh check
+      # .gitattributes keeps fixture bytes on a Windows checkout: every file of testdata/ (nested
+      # ones too) and rules/ has the line endings of its index entry in the working tree.
+      - name: "Determinism: fixtures keep their line endings"
+        shell: bash
+        run: |
+          set -euo pipefail
+          git ls-files --eol testdata rules ':(glob)**/testdata/**' | go run ./tools/repo-checks/determinism eol
+      # The corpus with --deterministic; the job `determinism` compares the hashes with Linux.
+      - name: "Determinism: scan the corpus and pack the results"
+        id: determinism
+        shell: bash
+        run: |
+          set -eu
+          go run ./tools/repo-checks/determinism scan -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 613 -work "$RUNNER_TEMP/determinism/work" -out "$RUNNER_TEMP/determinism/results"
+          go run ./tools/repo-checks/determinism pack "$RUNNER_TEMP/determinism/results" >> "$GITHUB_OUTPUT"
+      # User- and all-scope results follow the discovery table of the OS: compared on this OS only,
+      # against a second scan in another work directory.
+      - name: "Determinism: user and all scope again in another directory"
+        shell: bash
+        run: |
+          set -eu
+          go run ./tools/repo-checks/determinism scan -scopes user,all -bin "$RUNNER_TEMP/build/secruna$(go env GOEXE)" -min 613 -work "$RUNNER_TEMP/determinism-b/w" -out "$RUNNER_TEMP/determinism-b/results"
+          status=0
+          go run ./tools/repo-checks/determinism compare -scopes user,all "first=$RUNNER_TEMP/determinism/results" "second=$RUNNER_TEMP/determinism-b/results" > "$RUNNER_TEMP/table-b.txt" || status=$?
+          cat "$RUNNER_TEMP/table-b.txt"
+          { echo '```'; cat "$RUNNER_TEMP/table-b.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      # The Scan acceptance suite reads the PDF report on this runner. Typst is pinned as in the job
+      # `pdf` of ci.yml: a pin that is empty or malformed, or a missing tool, fails the job here; the
+      # value is recorded by the first commit made with access to the release assets.
+      - name: "Scan acceptance: install the pinned Typst and require pdftotext"
+        id: pdf_tools
+        shell: bash
+        env:
+          TYPST_VERSION: 0.15.1
+          TYPST_SHA256: "19ce3551153c2fe7ee9fa2f95208310c8f4d3209fedb699e0333faf8913f6736" # SHA-256 of typst-x86_64-pc-windows-msvc.zip of v0.15.1 (release asset digest, checked by download)
+        run: |
+          set -euo pipefail
+          if ! command -v pdftotext; then echo "Job setup: pdftotext is not on PATH."; exit 1; fi
+          if ! [[ "$TYPST_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$TYPST_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Job setup: the Typst pin (TYPST_VERSION, TYPST_SHA256) is empty or malformed."; exit 1
+          fi
+          cd "$RUNNER_TEMP"
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location \
+            --max-time 120 --max-filesize 67108864 --output typst.zip \
+            "https://github.com/typst/typst/releases/download/v$TYPST_VERSION/typst-x86_64-pc-windows-msvc.zip"
+          printf '%s  %s\n' "$TYPST_SHA256" typst.zip | sha256sum --check --strict
+          mkdir -p typst
+          unzip -j typst.zip typst-x86_64-pc-windows-msvc/typst.exe -d typst
+          ./typst/typst.exe --version
+          echo "$RUNNER_TEMP/typst" >> "$GITHUB_PATH"
+      # Required. It also runs when the setup above failed, so that the criteria that need no PDF tool
+      # are still reported; the strict switch makes a criterion that is not assessed a failure.
+      - name: "Scan: acceptance suite against the built binary (required)"
+        if: ${{ !cancelled() && steps.pdf_tools.outcome != 'skipped' }}
+        shell: bash
+        env:
+          SECRUNA_ACCEPTANCE_STRICT: "1"
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/scan-acceptance.log"
+          go test -count=1 -timeout 20m -v ./test/acceptance/scan-v02 2>&1 | tee "$log"
+          for name in TestAcceptance TestNegativeControl; do
+            if ! grep -qE "^--- PASS: $name \\(" "$log"; then
+              echo "Required $name pass evidence is missing."
+              exit 1
+            fi
+          done
+
+  # Guard on Linux and macOS. The package suites: the public packages (the classifier and its
+  # conformance vectors), internal/guard and internal/platform, on this operating system. The
+  # acceptance suite builds secruna and runs the payload corpus of each client through it; its PASS
+  # lines are required as well as a successful command: an empty selection is not evidence.
