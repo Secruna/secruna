@@ -19,7 +19,7 @@ import (
 func inventoryClients(t *testing.T, repo string) []string {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
-	stdout, stderr, code := runCLI(t, "scan", repo, "--output", "json")
+	stdout, stderr, code := runCLI(t, "scan", repo, "--output", "json", "--today", "2026-12-03")
 	if code > 1 || stderr != "" {
 		t.Fatalf("scan: exit %d, stderr %s", code, stderr)
 	}
@@ -96,7 +96,7 @@ func TestScanInventoryPublishTooling(t *testing.T) {
 		"on: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: terraform apply\n")
 	t.Setenv("HOME", t.TempDir())
 
-	stdout, stderr, code := runCLI(t, "scan", repo, "--output", "json")
+	stdout, stderr, code := runCLI(t, "scan", repo, "--output", "json", "--today", "2026-12-03")
 	if code > 1 {
 		t.Fatalf("exit %d: %s", code, stderr)
 	}
